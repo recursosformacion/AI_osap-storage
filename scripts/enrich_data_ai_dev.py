@@ -31,6 +31,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
+import llm_client  # fuerza IPv4 para las llamadas a Gemini
 from typing import Any
 
 import pymysql
@@ -355,3 +356,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

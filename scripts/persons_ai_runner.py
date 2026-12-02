@@ -31,6 +31,7 @@ from typing import Any
 
 import pymysql
 import yaml
+import llm_client
 from pymysql.cursors import DictCursor
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -172,12 +173,20 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, default=OUT)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--provider", default="gemini", help="gemini|groq|mistral|openrouter")
+    ap.add_argument("--model", default="")
+    ap.add_argument("--chunk", type=int, default=2)
     args = ap.parse_args()
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    provider = (args.provider or "gemini").lower()
+    model = args.model or os.environ.get("LLM_MODEL", "")
     keys = _keys()
-    if not args.dry_run and not keys:
+    if not args.dry_run and provider == "gemini" and not keys:
         print("ERROR: faltan GEMINI_API_KEY / GEMINI_API_KEY2", file=sys.stderr)
+        return 2
+    if not args.dry_run and provider != "gemini" and not llm_client.provider_key(provider):
+        print(f"ERROR: falta la clave de {provider}", file=sys.stderr)
         return 2
     args.out_dir.mkdir(parents=True, exist_ok=True)
     conn = _db()
@@ -209,11 +218,28 @@ def main() -> int:
                 done += 1
                 n += 1
                 continue
-            payload = {
-                "contents": [{"parts": [{"text": PROMPT + "\n\nLOTE:\n" + json.dumps(batch, ensure_ascii=False)}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-            }
-            result = _call(payload, keys)
+            if provider == "gemini":
+                payload = {
+                    "contents": [{"parts": [{"text": PROMPT + "\n\nLOTE:\n" + json.dumps(batch, ensure_ascii=False)}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+                }
+                result = _call(payload, keys)
+            else:
+                system = PROMPT + "\n\nDevuelve un objeto JSON con la forma {\"results\": [...]}."
+                chunk_size = max(1, min(args.chunk, len(batch)))
+                result = []
+                for start in range(0, len(batch), chunk_size):
+                    chunk = batch[start:start + chunk_size]
+                    result.extend(
+                        llm_client.call_json(
+                            provider,
+                            model,
+                            system,
+                            json.dumps(chunk, ensure_ascii=False),
+                        )
+                    )
+                    if start + chunk_size < len(batch):
+                        time.sleep(max(args.sleep, 35))
             # Preserva `works` aunque el modelo lo omita.
             by_id = {str(r.get("persons_id")): r for r in batch}
             for row in result:
@@ -235,3 +261,8 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+
+
+

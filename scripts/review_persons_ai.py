@@ -37,6 +37,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+import llm_client  # fuerza IPv4 para las llamadas a Gemini
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -342,3 +343,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

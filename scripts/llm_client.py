@@ -8,10 +8,31 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+# El egress IPv6 de este host hacia Google se geolocaliza en una región no
+# soportada por Gemini (`User location is not supported`). IPv4 sí funciona.
+# Forzamos IPv4 para las llamadas de IA; si no hay IPv4, se conserva el orden
+# original de resolución.
+def _prefer_ipv4() -> None:
+    original = socket.getaddrinfo
+    if getattr(original, "_osap_ipv4_only", False):
+        return
+
+    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        results = original(host, port, family, type, proto, flags)
+        ipv4 = [row for row in results if row[0] == socket.AF_INET]
+        return ipv4 or results
+
+    getaddrinfo._osap_ipv4_only = True  # type: ignore[attr-defined]
+    socket.getaddrinfo = getaddrinfo
+
+
+_prefer_ipv4()
 
 PROVIDERS = {
     "groq": ("https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),

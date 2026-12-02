@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, quote_plus, urlparse
 
 import httpx
+import llm_client  # fuerza IPv4 para Gemini/Groq en este host
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -748,5 +749,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
 
