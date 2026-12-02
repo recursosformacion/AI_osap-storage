@@ -30,13 +30,23 @@ def _register_person_routes(router: APIRouter, *, include_hidden: bool) -> None:
     async def list_persons(
         role: str | None = Query(default=None, description="composer,arranger,…"),
         q: str | None = Query(default=None, description="texto en nombre o alias"),
+        epoch: int | None = Query(default=None, ge=1, description="id de época"),
+        genre: int | None = Query(default=None, ge=1, description="id de género"),
+        instrument: int | None = Query(default=None, ge=1, description="id de instrumento"),
         limit: int = Query(50, ge=1, le=500),
         offset: int = Query(0, ge=0),
         uc: ListPersons = Depends(ListPersonsDep),
     ) -> PersonListRead:
         try:
             data = await uc.execute(
-                role=role, q=q, limit=limit, offset=offset, include_hidden=include_hidden
+                role=role,
+                q=q,
+                limit=limit,
+                offset=offset,
+                include_hidden=include_hidden,
+                epoch_id=epoch,
+                genre_id=genre,
+                instrument_id=instrument,
             )
         except UnknownRoleError as exc:
             raise HTTPException(status_code=400, detail=f"rol desconocido: {exc}") from exc

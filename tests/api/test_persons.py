@@ -23,8 +23,21 @@ class _FakePersonQueries:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
-    async def list_persons(self, role_ids, *, q, limit, offset, include_hidden=False):
-        self.calls.append(("list", role_ids, include_hidden))
+    async def list_persons(
+        self,
+        role_ids,
+        *,
+        q,
+        limit,
+        offset,
+        include_hidden=False,
+        epoch_id=None,
+        genre_id=None,
+        instrument_id=None,
+    ):
+        self.calls.append(
+            ("list", role_ids, include_hidden, epoch_id, genre_id, instrument_id)
+        )
         return (
             [
                 {
@@ -109,7 +122,14 @@ def test_listado_por_rol_publico(settings) -> None:
     assert body["items"][0]["roles"] == ["composer"]
     assert body["items"][0]["works_count"] == 2
     # Público: no incluye ocultas.
-    assert fake.calls[0] == ("list", (1,), False)
+    assert fake.calls[0] == ("list", (1,), False, None, None, None)
+
+
+def test_listado_filtra_por_epoca_genero_e_instrumento(settings) -> None:
+    client, fake = _client(settings)
+    resp = client.get("/api/v1/persons?role=composer&epoch=4&genre=7&instrument=12")
+    assert resp.status_code == 200
+    assert fake.calls[0] == ("list", (1,), False, 4, 7, 12)
 
 
 def test_rol_desconocido_da_400(settings) -> None:

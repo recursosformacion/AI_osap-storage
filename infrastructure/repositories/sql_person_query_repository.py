@@ -36,6 +36,9 @@ class SqlPersonQueryRepository:
         limit: int,
         offset: int,
         include_hidden: bool = False,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         roles_sql = _roles_placeholder(role_ids)
         where: list[str] = ["p.persons_status = 'active'"]
@@ -50,6 +53,30 @@ class SqlPersonQueryRepository:
                 "AND a.person_aliases_alias LIKE %s))"
             )
             params.extend([term, term])
+        if epoch_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM works_person_roles re "
+                "JOIN works we ON we.id = re.works_person_roles_work_id "
+                "WHERE re.works_person_roles_person_id = p.persons_id "
+                "AND we.works_epoch_id = %s)"
+            )
+            params.append(epoch_id)
+        if genre_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM works_person_roles rg "
+                "JOIN work_genres wg ON wg.works_id = rg.works_person_roles_work_id "
+                "WHERE rg.works_person_roles_person_id = p.persons_id "
+                "AND wg.genres_id = %s)"
+            )
+            params.append(genre_id)
+        if instrument_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM works_person_roles ri "
+                "JOIN work_instruments wi ON wi.works_id = ri.works_person_roles_work_id "
+                "WHERE ri.works_person_roles_person_id = p.persons_id "
+                "AND wi.instruments_id = %s)"
+            )
+            params.append(instrument_id)
         where_sql = " AND ".join(where)
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(

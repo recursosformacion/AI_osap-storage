@@ -24,6 +24,9 @@ class ListPersons:
         limit: int,
         offset: int,
         include_hidden: bool = False,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
     ) -> dict[str, Any]:
         keys = parse_role_keys(role)
         items, total = await self._repo.list_persons(
@@ -32,6 +35,9 @@ class ListPersons:
             limit=limit,
             offset=offset,
             include_hidden=include_hidden,
+            epoch_id=epoch_id,
+            genre_id=genre_id,
+            instrument_id=instrument_id,
         )
         return {"items": items, "total": total, "roles": list(keys)}
 
