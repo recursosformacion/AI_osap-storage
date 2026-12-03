@@ -22,6 +22,32 @@ def _roles_placeholder(role_ids: tuple[int, ...]) -> str:
     return ", ".join(str(int(role_id)) for role_id in role_ids)
 
 
+def _like_pattern(value: str) -> str:
+    """Traduce la búsqueda del usuario a un patrón LIKE seguro.
+
+    Sin comodines se mantiene la búsqueda por subcadena. Con `*` (cualquier
+    secuencia) o `?` (un carácter), el patrón se interpreta tal cual: `Bach*`
+    empieza por Bach, `*Bach` termina en Bach y `*Bach*` lo contiene. `%`, `_`
+    y `\\` se escapan para que sean literales.
+    """
+    text = value.strip()
+    if "*" not in text and "?" not in text:
+        return f"%{_escape_like(text)}%"
+    out: list[str] = []
+    for char in text:
+        if char == "*":
+            out.append("%")
+        elif char == "?":
+            out.append("_")
+        else:
+            out.append(_escape_like(char))
+    return "".join(out)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class SqlPersonQueryRepository:
     """Lecturas de personas/obras por rol, devolviendo dicts listos para la API."""
 
@@ -46,53 +72,81 @@ class SqlPersonQueryRepository:
         if not include_hidden:
             where.append("p.persons_visible = 1")
         if q and q.strip():
-            term = f"%{q.strip()}%"
+            pattern = _like_pattern(q)
             where.append(
-                "(p.persons_name LIKE %s OR EXISTS ("
+                "(p.persons_name LIKE %s ESCAPE '\\\\' OR EXISTS ("
                 "SELECT 1 FROM persons_aliases a WHERE a.person_id = p.persons_id "
-                "AND a.person_aliases_alias LIKE %s))"
+                "AND a.person_aliases_alias LIKE %s ESCAPE '\\\\'))"
             )
-            params.extend([term, term])
-        # Los filtros de clasificación se exigen sobre la **misma obra**: una obra
-        # barroca para órgano, no una obra barroca y otra para órgano. Un único EXISTS
-        # evita repetir el recorrido de roles por cada criterio (era ~6 s en local).
-        taxonomy_conditions: list[str] = []
+            params.extend([pattern, pattern])
+        # Los filtros de clasificación se exigen sobre la **misma obra** y se resuelven
+        # empezando por la tabla más selectiva (instrumento > género > época), no
+        # recorriendo las 30k+ personas visibles.
+        role_filter = _ANY_ROLE.replace("__ROLES__", roles_sql)
         taxonomy_params: list[Any] = []
-        if epoch_id is not None:
-            taxonomy_conditions.append("wf.works_epoch_id = %s")
-            taxonomy_params.append(epoch_id)
-        if genre_id is not None:
-            taxonomy_conditions.append(
-                "EXISTS (SELECT 1 FROM work_genres wg "
-                "WHERE wg.works_id = wf.id AND wg.genres_id = %s)"
-            )
-            taxonomy_params.append(genre_id)
         if instrument_id is not None:
-            taxonomy_conditions.append(
-                "EXISTS (SELECT 1 FROM work_instruments wi "
-                "WHERE wi.works_id = wf.id AND wi.instruments_id = %s)"
+            candidate = (
+                "SELECT DISTINCT rf.works_person_roles_person_id "
+                "FROM work_instruments base "
+                "JOIN works wf ON wf.id = base.works_id "
+                "JOIN works_person_roles rf "
+                "  ON rf.works_person_roles_work_id = wf.id "
+                f"WHERE {role_filter} AND base.instruments_id = %s"
             )
             taxonomy_params.append(instrument_id)
-        if taxonomy_conditions:
-            # Primero se obtiene el conjunto de autores candidatos desde las obras
-            # filtradas; así el EXISTS no se evalúa para las 30k+ personas visibles.
-            where.append(
-                "p.persons_id IN (SELECT rf.works_person_roles_person_id "
+            if epoch_id is not None:
+                candidate += " AND wf.works_epoch_id = %s"
+                taxonomy_params.append(epoch_id)
+            if genre_id is not None:
+                candidate += (
+                    " AND EXISTS (SELECT 1 FROM work_genres wg "
+                    "WHERE wg.works_id = wf.id AND wg.genres_id = %s)"
+                )
+                taxonomy_params.append(genre_id)
+        elif genre_id is not None:
+            candidate = (
+                "SELECT DISTINCT rf.works_person_roles_person_id "
+                "FROM work_genres base "
+                "JOIN works wf ON wf.id = base.works_id "
+                "JOIN works_person_roles rf "
+                "  ON rf.works_person_roles_work_id = wf.id "
+                f"WHERE {role_filter} AND base.genres_id = %s"
+            )
+            taxonomy_params.append(genre_id)
+            if epoch_id is not None:
+                candidate += " AND wf.works_epoch_id = %s"
+                taxonomy_params.append(epoch_id)
+        elif epoch_id is not None:
+            candidate = (
+                "SELECT DISTINCT rf.works_person_roles_person_id "
                 "FROM works wf JOIN works_person_roles rf "
                 "  ON rf.works_person_roles_work_id = wf.id "
-                f"WHERE {_ANY_ROLE.replace('__ROLES__', roles_sql)} AND "
-                + " AND ".join(taxonomy_conditions)
-                + ")"
+                f"WHERE {role_filter} AND wf.works_epoch_id = %s"
             )
-            params.extend(taxonomy_params)
+            taxonomy_params.append(epoch_id)
+        else:
+            candidate = ""
+        candidate_join = (
+            f"JOIN ({candidate}) cand "
+            "  ON cand.works_person_roles_person_id = p.persons_id"
+            if candidate
+            else ""
+        )
         where_sql = " AND ".join(where)
+        all_params = [*taxonomy_params, *params]
+        # Si hay candidato, ya está restringido al rol; no repetir el EXISTS.
+        role_guard = (
+            ""
+            if candidate
+            else " AND EXISTS (SELECT 1 FROM works_person_roles r "
+            "WHERE r.works_person_roles_person_id = p.persons_id "
+            f"AND {_ANY_ROLE.replace('__ROLES__', roles_sql)})"
+        )
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                f"SELECT COUNT(DISTINCT p.persons_id) AS total FROM persons p "
-                f"WHERE {where_sql} AND EXISTS (SELECT 1 FROM works_person_roles r "
-                f" WHERE r.works_person_roles_person_id = p.persons_id "
-                f" AND {_ANY_ROLE.replace('__ROLES__', roles_sql)})",
-                params,
+                "SELECT COUNT(*) AS total FROM persons p "
+                f"{candidate_join} WHERE {where_sql}{role_guard}",
+                all_params,
             )
             total = int((await cur.fetchone())["total"] or 0)
             await cur.execute(
@@ -103,20 +157,14 @@ class SqlPersonQueryRepository:
                 "p.persons_review_status AS review_status, "
                 "p.persons_biography_summary AS biography_summary, "
                 "p.persons_biography_era AS biography_era, "
-                "p.persons_biography_nationality AS biography_nationality, "
-                "(SELECT COUNT(*) FROM persons_aliases a WHERE a.person_id = p.persons_id) "
-                "  AS aliases_count, "
-                "(SELECT COUNT(DISTINCT r2.works_person_roles_work_id) "
-                "   FROM works_person_roles r2 WHERE r2.works_person_roles_person_id = p.persons_id "
-                f"   AND {_ANY_ROLE.replace('__ROLES__', roles_sql)}) AS works_count "
-                "FROM persons p "
-                f"WHERE {where_sql} AND EXISTS (SELECT 1 FROM works_person_roles r "
-                f" WHERE r.works_person_roles_person_id = p.persons_id "
-                f" AND {_ANY_ROLE.replace('__ROLES__', roles_sql)}) "
+                "p.persons_biography_nationality AS biography_nationality "
+                f"FROM persons p {candidate_join} "
+                f"WHERE {where_sql}{role_guard} "
                 "ORDER BY p.persons_name LIMIT %s OFFSET %s",
-                [*params, limit, offset],
+                [*all_params, limit, offset],
             )
             items = [dict(row) for row in await cur.fetchall()]
+            await self._attach_counts(cur, items, roles_sql)
             await self._attach_roles(cur, items)
         return items, total
 
@@ -183,6 +231,35 @@ class SqlPersonQueryRepository:
         for item in items:
             item["roles"] = _role_keys([item.pop("role_id", None)])
         return items, total
+
+    async def _attach_counts(
+        self, cur: Any, items: list[dict[str, Any]], roles_sql: str
+    ) -> None:
+        """Cuenta alias y obras solo para las personas de la página actual."""
+        ids = [str(item["id"]) for item in items if item.get("id")]
+        if not ids:
+            return
+        placeholders = ", ".join(["%s"] * len(ids))
+        await cur.execute(
+            "SELECT person_id, COUNT(*) AS aliases_count FROM persons_aliases "
+            f"WHERE person_id IN ({placeholders}) GROUP BY person_id",
+            ids,
+        )
+        aliases = {str(row["person_id"]): int(row["aliases_count"]) for row in await cur.fetchall()}
+        await cur.execute(
+            "SELECT works_person_roles_person_id AS person_id, "
+            "COUNT(DISTINCT works_person_roles_work_id) AS works_count "
+            "FROM works_person_roles "
+            f"WHERE works_person_roles_person_id IN ({placeholders}) "
+            f"AND {_ANY_ROLE.replace('__ROLES__', roles_sql)} "
+            "GROUP BY works_person_roles_person_id",
+            ids,
+        )
+        works = {str(row["person_id"]): int(row["works_count"]) for row in await cur.fetchall()}
+        for item in items:
+            person_id = str(item.get("id") or "")
+            item["aliases_count"] = aliases.get(person_id, 0)
+            item["works_count"] = works.get(person_id, 0)
 
     async def _attach_roles(self, cur: Any, items: list[dict[str, Any]]) -> None:
         """Añade `roles` (claves inglesas) a cada persona según `works_person_roles`."""
