@@ -53,30 +53,38 @@ class SqlPersonQueryRepository:
                 "AND a.person_aliases_alias LIKE %s))"
             )
             params.extend([term, term])
+        # Los filtros de clasificación se exigen sobre la **misma obra**: una obra
+        # barroca para órgano, no una obra barroca y otra para órgano. Un único EXISTS
+        # evita repetir el recorrido de roles por cada criterio (era ~6 s en local).
+        taxonomy_conditions: list[str] = []
+        taxonomy_params: list[Any] = []
         if epoch_id is not None:
-            where.append(
-                "EXISTS (SELECT 1 FROM works_person_roles re "
-                "JOIN works we ON we.id = re.works_person_roles_work_id "
-                "WHERE re.works_person_roles_person_id = p.persons_id "
-                "AND we.works_epoch_id = %s)"
-            )
-            params.append(epoch_id)
+            taxonomy_conditions.append("wf.works_epoch_id = %s")
+            taxonomy_params.append(epoch_id)
         if genre_id is not None:
-            where.append(
-                "EXISTS (SELECT 1 FROM works_person_roles rg "
-                "JOIN work_genres wg ON wg.works_id = rg.works_person_roles_work_id "
-                "WHERE rg.works_person_roles_person_id = p.persons_id "
-                "AND wg.genres_id = %s)"
+            taxonomy_conditions.append(
+                "EXISTS (SELECT 1 FROM work_genres wg "
+                "WHERE wg.works_id = wf.id AND wg.genres_id = %s)"
             )
-            params.append(genre_id)
+            taxonomy_params.append(genre_id)
         if instrument_id is not None:
-            where.append(
-                "EXISTS (SELECT 1 FROM works_person_roles ri "
-                "JOIN work_instruments wi ON wi.works_id = ri.works_person_roles_work_id "
-                "WHERE ri.works_person_roles_person_id = p.persons_id "
-                "AND wi.instruments_id = %s)"
+            taxonomy_conditions.append(
+                "EXISTS (SELECT 1 FROM work_instruments wi "
+                "WHERE wi.works_id = wf.id AND wi.instruments_id = %s)"
             )
-            params.append(instrument_id)
+            taxonomy_params.append(instrument_id)
+        if taxonomy_conditions:
+            # Primero se obtiene el conjunto de autores candidatos desde las obras
+            # filtradas; así el EXISTS no se evalúa para las 30k+ personas visibles.
+            where.append(
+                "p.persons_id IN (SELECT rf.works_person_roles_person_id "
+                "FROM works wf JOIN works_person_roles rf "
+                "  ON rf.works_person_roles_work_id = wf.id "
+                f"WHERE {_ANY_ROLE.replace('__ROLES__', roles_sql)} AND "
+                + " AND ".join(taxonomy_conditions)
+                + ")"
+            )
+            params.extend(taxonomy_params)
         where_sql = " AND ".join(where)
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(
