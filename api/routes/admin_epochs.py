@@ -19,8 +19,9 @@ async def _list_epochs(db: Database) -> list[dict]:
     async with db.connection() as conn, conn.cursor() as cur:
         await cur.execute(
             # Prehistoria (sin año de inicio) va primero; luego por año ascendente.
-            "SELECT id, title, year_start, year_end, description "
-            "FROM epochs ORDER BY COALESCE(year_start, -1), title"
+            "SELECT e.id, e.title, e.year_start, e.year_end, e.description, "
+            "(SELECT COUNT(*) FROM works w WHERE w.works_epoch_id = e.id) AS works_count "
+            "FROM epochs e ORDER BY COALESCE(e.year_start, -1), e.title"
         )
         rows = await cur.fetchall()
     return [dict(r) for r in rows]

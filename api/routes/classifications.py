@@ -42,7 +42,11 @@ def _json_or_none(value: object) -> object:
 )
 async def list_genres(db: Database = Depends(get_db)) -> list[dict]:
     async with db.connection() as conn, conn.cursor() as cur:
-        await cur.execute("SELECT id, name, description FROM genres ORDER BY name")
+        await cur.execute(
+            "SELECT g.id, g.name, g.description, "
+            "(SELECT COUNT(*) FROM work_genres wg WHERE wg.genres_id = g.id) AS works_count "
+            "FROM genres g ORDER BY g.name"
+        )
         return [dict(r) for r in await cur.fetchall()]
 
 
@@ -68,8 +72,11 @@ async def list_instrument_categories(db: Database = Depends(get_db)) -> list[dic
 async def list_instruments(db: Database = Depends(get_db)) -> list[dict]:
     async with db.connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "SELECT id, code, category_id, name_en, name_es, aliases, imslp_codes, clef, sort "
-            "FROM instruments ORDER BY sort, name_es"
+            "SELECT i.id, i.code, i.category_id, i.name_en, i.name_es, i.aliases, "
+            "i.imslp_codes, i.clef, i.sort, "
+            "(SELECT COUNT(*) FROM work_instruments wi WHERE wi.instruments_id = i.id) "
+            "  AS works_count "
+            "FROM instruments i ORDER BY i.sort, i.name_es"
         )
         rows = [dict(r) for r in await cur.fetchall()]
     for row in rows:
