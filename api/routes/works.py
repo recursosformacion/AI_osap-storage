@@ -20,17 +20,52 @@ router = APIRouter(tags=["works"])
 )
 async def list_works(
     q: str = Query(default="", description="Texto a buscar (compositor, título, catálogo)"),
+    epoch: int | None = Query(default=None, ge=1),
+    genre: int | None = Query(default=None, ge=1),
+    instrument: int | None = Query(default=None, ge=1),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     uc: SearchWorks = Depends(SearchWorksDep),
 ) -> list[WorkRead]:
-    works = await uc.execute(q, limit=limit, offset=offset)
+    works = await uc.execute(
+        q,
+        limit=limit,
+        offset=offset,
+        epoch_id=epoch,
+        genre_id=genre,
+        instrument_id=instrument,
+    )
     out = []
     for w in works:
         item = WorkRead.model_validate(w)
         item.composer = display_composer(item.composer)
         out.append(item)
     return out
+
+
+@router.get(
+    "/api/v1/works/search",
+    summary="Buscar obras (ligero)",
+    description="Búsqueda paginada para el hub de obras: título/compositor y filtros de "
+    "época, género e instrumento sobre la misma obra.",
+)
+async def search_works_light(
+    q: str = Query(default=""),
+    epoch: int | None = Query(default=None, ge=1),
+    genre: int | None = Query(default=None, ge=1),
+    instrument: int | None = Query(default=None, ge=1),
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    uc: SearchWorks = Depends(SearchWorksDep),
+) -> list[dict]:
+    return await uc.execute_light(
+        q,
+        limit=limit,
+        offset=offset,
+        epoch_id=epoch,
+        genre_id=genre,
+        instrument_id=instrument,
+    )
 
 
 @router.get(

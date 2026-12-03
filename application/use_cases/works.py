@@ -117,14 +117,49 @@ class SearchWorks:
         self._works = works
         self._resolver = resolver
 
-    async def execute(self, query: str, *, limit: int = 50, offset: int = 0) -> list[Work]:
+    async def execute(
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
+    ) -> list[Work]:
         query = (query or "").strip()
-        if not query:
+        if not query and not any((epoch_id, genre_id, instrument_id)):
             works = await self._works.all_(limit=limit, offset=offset)
         else:
-            works = await self._works.search(query, limit=limit, offset=offset)
+            works = await self._works.search(
+                query,
+                limit=limit,
+                offset=offset,
+                epoch_id=epoch_id,
+                genre_id=genre_id,
+                instrument_id=instrument_id,
+            )
         await self._resolve_composers(works)
         return works
+
+    async def execute_light(
+        self,
+        query: str,
+        *,
+        limit: int = 30,
+        offset: int = 0,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
+    ) -> list[dict]:
+        return await self._works.search_light(
+            (query or "").strip(),
+            limit=limit,
+            offset=offset,
+            epoch_id=epoch_id,
+            genre_id=genre_id,
+            instrument_id=instrument_id,
+        )
 
     async def _resolve_composers(self, works: list[Work]) -> None:
         if not works or self._resolver is None:

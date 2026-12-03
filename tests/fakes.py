@@ -1161,7 +1161,15 @@ class InMemoryWorkRepository(WorkRepository):
         return next((w for w in self._items.values() if w.work_key == work_key), None)
 
     async def search(
-        self, query: str, *, limit: int = 50, offset: int = 0, origins: list[str] | None = None
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        origins: list[str] | None = None,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
     ) -> list[Work]:
         q = query.lower()
         matches = [

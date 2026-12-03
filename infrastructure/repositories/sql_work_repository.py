@@ -11,6 +11,26 @@ from infrastructure.db.connection import Database
 ROLE_COMPOSER = 1
 ROLE_PERFORMER = 10
 
+
+def _like_pattern(value: str) -> str:
+    """`*` cualquier secuencia y `?` un carácter; sin comodines, subcadena."""
+    text = value.strip()
+    if "*" not in text and "?" not in text:
+        return f"%{_escape_like(text)}%"
+    out: list[str] = []
+    for char in text:
+        if char == "*":
+            out.append("%")
+        elif char == "?":
+            out.append("_")
+        else:
+            out.append(_escape_like(char))
+    return "".join(out)
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 # Campos derivados de las relaciones del esquema nuevo (compositor, artista, género,
 # instrumentación, tags e idioma ya no viven en `works`).
 _DERIVED = """
@@ -190,10 +210,18 @@ class SqlWorkRepository(WorkRepository):
             return _row_to_work(row) if row else None
 
     async def search(
-        self, query: str, *, limit: int = 50, offset: int = 0, origins: list[str] | None = None
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        origins: list[str] | None = None,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
     ) -> list[Work]:
-        pattern = f"%{query}%"
-        prefix = f"{query}%"
+        pattern = _like_pattern(query)
+        prefix = pattern if ("*" in query or "?" in query) else f"{query}%"
         params: dict = {
             **_SELECT_PARAMS,
             "query": query,
@@ -208,21 +236,39 @@ class SqlWorkRepository(WorkRepository):
                 f"%(origin{i})s" for i in range(len(origins))
             ) + ")"
             params.update({f"origin{i}": value for i, value in enumerate(origins)})
+        taxonomy: list[str] = []
+        if epoch_id is not None:
+            taxonomy.append("w.works_epoch_id = %(epoch)s")
+            params["epoch"] = epoch_id
+        if genre_id is not None:
+            taxonomy.append(
+                "EXISTS (SELECT 1 FROM work_genres wg WHERE wg.works_id = w.id "
+                "AND wg.genres_id = %(genre)s)"
+            )
+            params["genre"] = genre_id
+        if instrument_id is not None:
+            taxonomy.append(
+                "EXISTS (SELECT 1 FROM work_instruments wi WHERE wi.works_id = w.id "
+                "AND wi.instruments_id = %(instrument)s)"
+            )
+            params["instrument"] = instrument_id
+        taxonomy_clause = (" AND " + " AND ".join(taxonomy)) if taxonomy else ""
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 f"{_SELECT_ONE} WHERE ("
-                "w.works_title = %(query)s OR w.works_title LIKE %(prefix)s "
-                "OR w.works_title LIKE %(pattern)s "
-                "OR w.works_catalogue LIKE %(pattern)s "
-                "OR w.works_attr_type LIKE %(pattern)s "
-                "OR w.works_attribution_note LIKE %(pattern)s "
+                "w.works_title = %(query)s OR w.works_title LIKE %(prefix)s ESCAPE '\\\\' "
+                "OR w.works_title LIKE %(pattern)s ESCAPE '\\\\' "
+                "OR w.works_catalogue LIKE %(pattern)s ESCAPE '\\\\' "
+                "OR w.works_attr_type LIKE %(pattern)s ESCAPE '\\\\' "
+                "OR w.works_attribution_note LIKE %(pattern)s ESCAPE '\\\\' "
                 "OR EXISTS (SELECT 1 FROM works_person_roles r JOIN persons p "
                 "  ON p.persons_id = r.works_person_roles_person_id "
-                "  WHERE r.works_person_roles_work_id = w.id AND p.persons_name LIKE %(pattern)s)) "
-                f"{origin_clause} "
+                "  WHERE r.works_person_roles_work_id = w.id "
+                "  AND p.persons_name LIKE %(pattern)s ESCAPE '\\\\')) "
+                f"{taxonomy_clause} {origin_clause} "
                 "ORDER BY (CASE WHEN w.works_title = %(query)s THEN 100 "
-                "  WHEN w.works_title LIKE %(prefix)s THEN 90 "
-                "  WHEN w.works_title LIKE %(pattern)s THEN 70 "
+                "  WHEN w.works_title LIKE %(prefix)s ESCAPE '\\\\' THEN 90 "
+                "  WHEN w.works_title LIKE %(pattern)s ESCAPE '\\\\' THEN 70 "
                 "  ELSE 40 END) DESC, w.id "
                 "LIMIT %(limit)s OFFSET %(offset)s",
                 params,
@@ -264,6 +310,83 @@ class SqlWorkRepository(WorkRepository):
                 {**_SELECT_PARAMS, "cid": person_id, "limit": limit, "offset": offset},
             )
             return [_row_to_work(row) for row in await cur.fetchall()]
+
+    async def search_light(
+        self,
+        query: str,
+        *,
+        limit: int = 30,
+        offset: int = 0,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
+    ) -> list[dict]:
+        """Búsqueda de obras para el hub: sin las subconsultas pesadas de `_SELECT_ONE`."""
+        pattern = _like_pattern(query)
+        prefix = pattern if ("*" in query or "?" in query) else f"{query}%"
+        params: dict = {
+            "query": query,
+            "prefix": prefix,
+            "pattern": pattern,
+            "limit": limit,
+            "offset": offset,
+        }
+        taxonomy: list[str] = []
+        if epoch_id is not None:
+            taxonomy.append("w.works_epoch_id = %(epoch)s")
+            params["epoch"] = epoch_id
+        if genre_id is not None:
+            taxonomy.append(
+                "EXISTS (SELECT 1 FROM work_genres wg WHERE wg.works_id = w.id "
+                "AND wg.genres_id = %(genre)s)"
+            )
+            params["genre"] = genre_id
+        if instrument_id is not None:
+            taxonomy.append(
+                "EXISTS (SELECT 1 FROM work_instruments wi WHERE wi.works_id = w.id "
+                "AND wi.instruments_id = %(instrument)s)"
+            )
+            params["instrument"] = instrument_id
+        taxonomy_clause = (" AND " + " AND ".join(taxonomy)) if taxonomy else ""
+        async with self._db.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT w.id, w.works_title AS title, w.works_catalogue AS catalogue, "
+                "w.works_year AS year, w.works_instrumentation AS instrumentation "
+                "FROM works w WHERE ("
+                "w.works_title = %(query)s OR w.works_title LIKE %(prefix)s ESCAPE '\\\\' "
+                "OR w.works_title LIKE %(pattern)s ESCAPE '\\\\' "
+                "OR w.works_catalogue LIKE %(pattern)s ESCAPE '\\\\' "
+                "OR EXISTS (SELECT 1 FROM works_person_roles r JOIN persons p "
+                "  ON p.persons_id = r.works_person_roles_person_id "
+                "  WHERE r.works_person_roles_work_id = w.id "
+                "  AND p.persons_name LIKE %(pattern)s ESCAPE '\\\\')) "
+                f"{taxonomy_clause} "
+                "ORDER BY (CASE WHEN w.works_title = %(query)s THEN 100 "
+                "  WHEN w.works_title LIKE %(prefix)s ESCAPE '\\\\' THEN 90 "
+                "  ELSE 70 END) DESC, w.works_title, w.id "
+                "LIMIT %(limit)s OFFSET %(offset)s",
+                params,
+            )
+            rows = [dict(row) for row in await cur.fetchall()]
+            if not rows:
+                return []
+            ids = [int(row["id"]) for row in rows]
+            placeholders = ", ".join(["%s"] * len(ids))
+            await cur.execute(
+                "SELECT r.works_person_roles_work_id AS work_id, p.persons_name AS name "
+                "FROM works_person_roles r JOIN persons p "
+                "  ON p.persons_id = r.works_person_roles_person_id "
+                f"WHERE r.works_person_roles_work_id IN ({placeholders}) "
+                "AND r.works_person_roles_role_id = %s "
+                "ORDER BY r.works_person_roles_order, r.works_person_roles_id",
+                [*ids, ROLE_COMPOSER],
+            )
+            composers: dict[int, str] = {}
+            for row in await cur.fetchall():
+                composers.setdefault(int(row["work_id"]), str(row["name"]))
+        for row in rows:
+            row["composer"] = composers.get(int(row["id"]))
+        return rows
 
     async def count(self) -> int:
         async with self._db.connection() as conn, conn.cursor() as cur:

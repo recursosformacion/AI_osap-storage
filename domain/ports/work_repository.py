@@ -15,7 +15,15 @@ class WorkRepository(Protocol):
     async def get_by_work_key(self, work_key: str) -> Work | None: ...
 
     async def search(
-        self, query: str, *, limit: int = 50, offset: int = 0, origins: list[str] | None = None
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        origins: list[str] | None = None,
+        epoch_id: int | None = None,
+        genre_id: int | None = None,
+        instrument_id: int | None = None,
     ) -> list[Work]: ...
 
     async def all_(
