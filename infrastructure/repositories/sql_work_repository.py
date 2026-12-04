@@ -351,7 +351,8 @@ class SqlWorkRepository(WorkRepository):
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT w.id, w.works_title AS title, w.works_catalogue AS catalogue, "
-                "w.works_year AS year, w.works_instrumentation AS instrumentation "
+                "w.works_year AS year, w.works_instrumentation AS instrumentation, "
+                "w.works_attr_type AS attribution "
                 "FROM works w WHERE ("
                 "w.works_title = %(query)s OR w.works_title LIKE %(prefix)s ESCAPE '\\\\' "
                 "OR w.works_title LIKE %(pattern)s ESCAPE '\\\\' "
