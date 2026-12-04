@@ -158,13 +158,64 @@ def apply_source(conn: pymysql.Connection, works: list[dict]) -> int:
     return removed
 
 
+def apply_covered(conn: pymysql.Connection, works: list[dict]) -> int:
+    """Elimina el rol resumen que contiene a los demás o el alias contenido.
+
+    - Si un nombre contiene a dos o más roles del mismo work, es un resumen
+      concatenado: se elimina y quedan los autores individuales.
+    - Si solo hay dos y uno contiene al otro, se conserva el de más obras.
+    No borra el último rol de una obra.
+    """
+    removed = 0
+    with conn.cursor() as cur:
+        for work in works:
+            roles = work["roles"]
+            if len(roles) < 2:
+                continue
+            target = None
+            for role in roles:
+                name = f" {norm(str(role['name'] or ''))} "
+                others = [other for other in roles if other["person_id"] != role["person_id"]]
+                contained = [
+                    other
+                    for other in others
+                    if len(norm(str(other["name"] or ""))) >= 4
+                    and f" {norm(str(other['name'] or ''))} " in name
+                ]
+                if len(contained) >= 2:
+                    target = role
+                    break
+                if len(contained) == 1 and len(others) == 1:
+                    other = contained[0]
+                    keep = max(
+                        (role, other),
+                        key=lambda item: (
+                            int(item["visible"] or 0),
+                            int(item["person_works"] or 0),
+                        ),
+                    )
+                    target = other if keep is role else role
+                    break
+            if target is None:
+                continue
+            cur.execute(
+                "DELETE FROM works_person_roles WHERE works_person_roles_work_id=%s "
+                "AND works_person_roles_person_id=%s AND works_person_roles_role_id=1",
+                (work["work_id"], target["person_id"]),
+            )
+            removed += 1
+    conn.commit()
+    return removed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply-exact", action="store_true")
     ap.add_argument("--apply-source", action="store_true")
+    ap.add_argument("--apply-covered", action="store_true")
     ap.add_argument("--allow-prod", action="store_true")
     args = ap.parse_args()
-    if (args.apply_exact or args.apply_source) and not args.allow_prod:
+    if (args.apply_exact or args.apply_source or args.apply_covered) and not args.allow_prod:
         raise SystemExit("Para aplicar usa --allow-prod")
     conn = connect()
     try:
@@ -197,6 +248,8 @@ def main() -> None:
             report["exact_removed"] = apply_exact(conn, audited)
         if args.apply_source:
             report["source_removed"] = apply_source(conn, audited)
+        if args.apply_covered:
+            report["covered_removed"] = apply_covered(conn, audited)
         print(json.dumps(report, ensure_ascii=False, indent=2))
     finally:
         conn.close()
