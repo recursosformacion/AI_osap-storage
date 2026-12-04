@@ -361,6 +361,8 @@ class SqlWorkRepository(WorkRepository):
                 "  ON p.persons_id = r.works_person_roles_person_id "
                 "  WHERE r.works_person_roles_work_id = w.id "
                 "  AND p.persons_name LIKE %(pattern)s ESCAPE '\\\\')) "
+                "AND EXISTS (SELECT 1 FROM works_resources wr "
+                "  WHERE wr.works_resources_work_id = w.id) "
                 f"{taxonomy_clause} "
                 "ORDER BY (CASE WHEN w.works_title = %(query)s THEN 100 "
                 "  WHEN w.works_title LIKE %(prefix)s ESCAPE '\\\\' THEN 90 "
