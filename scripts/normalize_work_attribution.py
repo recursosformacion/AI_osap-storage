@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -45,19 +47,52 @@ PLACEHOLDER_MAP = {
     "anonimo": "ANONIMA",
     "desconocido": "DESCONOCIDO",
     "desconocida": "DESCONOCIDO",
+    "composer": "DESCONOCIDO",
+    "composer unknown": "DESCONOCIDO",
+    "unknown composer": "DESCONOCIDO",
     "trad": "TRADICIONAL",
     "trad.": "TRADICIONAL",
     "traditional": "TRADICIONAL",
     "tradicional": "TRADICIONAL",
+    "volksweise / autor unbekannt": "TRADICIONAL",
     "various": "VARIOS",
 }
+PLACEHOLDER_PATTERNS = (
+    (
+        re.compile(
+            r"\burheber unbekannt|\bautor unbekannt|\bunknown composer\b|"
+            r"\bcomposer unknown\b",
+            re.I,
+        ),
+        "DESCONOCIDO",
+    ),
+    (re.compile(r"\banonymous\b|\banónim|\banonim|\banon\b", re.I), "ANONIMA"),
+    (
+        re.compile(
+            r"\btraditional\b|\btradicional\b|\btraditionell\b|\btraditionnel\b|"
+            r"\btraditioneel\b|\bvolksweise\b|\bfolk (?:songs?|music)\b|\btrad\.?\b",
+            re.I,
+        ),
+        "TRADICIONAL",
+    ),
+    (re.compile(r"\bvarious\b", re.I), "VARIOS"),
+)
 CANONICAL_ATTRS = {"ANONIMA", "TRADICIONAL", "DESCONOCIDO", "VARIOS", "POPULAR"}
 PRIORITY = {"TRADICIONAL": 3, "ANONIMA": 2, "DESCONOCIDO": 1, "VARIOS": 0}
 
 
 def _attr_for(names: list[str]) -> str | None:
-    values = [PLACEHOLDER_MAP.get(name.strip().casefold().strip(" .,'\"")) for name in names]
-    values = [value for value in values if value]
+    values: list[str] = []
+    for name in names:
+        clean = name.strip().casefold().strip(" .,'\"")
+        value = PLACEHOLDER_MAP.get(clean)
+        if value is None:
+            for pattern, candidate in PLACEHOLDER_PATTERNS:
+                if pattern.search(name):
+                    value = candidate
+                    break
+        if value:
+            values.append(value)
     return max(values, key=lambda value: PRIORITY.get(value, -1)) if values else None
 
 
@@ -74,16 +109,15 @@ async def run(db_name: str, *, apply: bool, allow_prod: bool) -> None:
     await db.connect()
 
     async with db.transaction() as conn, conn.cursor() as cur:
-        names = sorted(PLACEHOLDER_MAP)
-        name_ph = _placeholders(len(names))
         await cur.execute(
             "SELECT p.persons_id, p.persons_name, r.works_person_roles_id AS role_id, "
             "r.works_person_roles_work_id AS work_id "
             "FROM persons p JOIN works_person_roles r "
             "  ON r.works_person_roles_person_id = p.persons_id "
             "WHERE r.works_person_roles_role_id = 1 "
-            f"AND LOWER(TRIM(p.persons_name)) IN ({name_ph})",
-            names,
+            "AND LOWER(p.persons_name) REGEXP "
+            "'anonym|anon|trad|various|unknown|unbekannt|volksweise|folk|composer|"
+            "desconoc|autor|urheber'"
         )
         links = [dict(row) for row in await cur.fetchall()]
         if not links:
@@ -125,6 +159,20 @@ async def run(db_name: str, *, apply: bool, allow_prod: bool) -> None:
             proposed = _attr_for([str(link["persons_name"]) for link in placeholder_roles])
             current = attrs.get(work_id)
             summary["works_placeholder"] += 1
+            if proposed is None:
+                summary["unclassified_placeholder_works"] += 1
+                decisions.append(
+                    {
+                        "work_id": work_id,
+                        "role_ids": [int(link["role_id"]) for link in placeholder_roles],
+                        "placeholder_names": [link["persons_name"] for link in placeholder_roles],
+                        "current_attr": current,
+                        "proposed_attr": None,
+                        "action": "skip_unclassified",
+                        "real_composers": [row["persons_name"] for row in real],
+                    }
+                )
+                continue
             if real:
                 summary["works_with_real_composer"] += 1
                 action = "remove_placeholder_keep_composer"
@@ -150,6 +198,61 @@ async def run(db_name: str, *, apply: bool, allow_prod: bool) -> None:
                 }
             )
 
+        await cur.execute(
+            "SELECT w.id, w.works_title AS title, w.works_catalogue AS catalogue, "
+            "w.works_attr_type AS attribution, "
+            "COALESCE(w.works_attribution_note, '') AS note, "
+            "COALESCE(w.works_source_url, '') AS source_url, "
+            "(SELECT GROUP_CONCAT(p.persons_name ORDER BY p.persons_name SEPARATOR ', ') "
+            " FROM works_person_roles r JOIN persons p "
+            " ON p.persons_id = r.works_person_roles_person_id "
+            " WHERE r.works_person_roles_work_id = w.id "
+            " AND r.works_person_roles_role_id = 1) AS composer "
+            "FROM works w "
+            "WHERE UPPER(TRIM(COALESCE(w.works_attr_type, ''))) = 'DESCONOCIDO' "
+            "OR (NOT EXISTS (SELECT 1 FROM works_person_roles r "
+            "  WHERE r.works_person_roles_work_id = w.id "
+            "  AND r.works_person_roles_role_id = 1) "
+            "  AND (w.works_attr_type IS NULL OR TRIM(w.works_attr_type) = '')) "
+            "ORDER BY w.id"
+        )
+        research_queue = [dict(row) for row in await cur.fetchall()]
+        unclassified = {
+            decision["work_id"]
+            for decision in decisions
+            if decision["action"] == "skip_unclassified"
+        }
+        queued = {int(row["id"]) for row in research_queue}
+        pending = sorted(unclassified - queued)
+        if pending:
+            pending_ph = _placeholders(len(pending))
+            await cur.execute(
+                "SELECT w.id, w.works_title AS title, w.works_catalogue AS catalogue, "
+                "w.works_attr_type AS attribution, "
+                "COALESCE(w.works_attribution_note, '') AS note, "
+                "COALESCE(w.works_source_url, '') AS source_url, "
+                "(SELECT GROUP_CONCAT(p.persons_name ORDER BY p.persons_name SEPARATOR ', ') "
+                " FROM works_person_roles r JOIN persons p "
+                " ON p.persons_id = r.works_person_roles_person_id "
+                " WHERE r.works_person_roles_work_id = w.id "
+                " AND r.works_person_roles_role_id = 1) AS composer "
+                f"FROM works w WHERE w.id IN ({pending_ph}) ORDER BY w.id",
+                pending,
+            )
+            research_queue.extend(dict(row) for row in await cur.fetchall())
+        queue_path = (
+            PROJECT_ROOT
+            / "var"
+            / f"work_attribution_research_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.csv"
+        )
+        with queue_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=["id", "title", "catalogue", "attribution", "composer", "note", "source_url"],
+            )
+            writer.writeheader()
+            writer.writerows(research_queue)
+
         report = {
             "generated_at": datetime.now(UTC).isoformat(),
             "database": db_name,
@@ -158,6 +261,8 @@ async def run(db_name: str, *, apply: bool, allow_prod: bool) -> None:
             "placeholder_roles": len(links),
             "works": len(work_ids),
             "summary": dict(summary),
+            "research_queue": len(research_queue),
+            "research_queue_csv": str(queue_path),
             "samples": decisions[:50],
             "backup_links": links,
             "backup_attrs": attrs,
@@ -176,15 +281,22 @@ async def run(db_name: str, *, apply: bool, allow_prod: bool) -> None:
                 "placeholder_persons": len(placeholder_ids),
                 "placeholder_roles": len(links),
                 "works": len(work_ids),
+                "research_queue": len(research_queue),
                 **dict(summary),
                 "backup": str(backup_path),
+                "queue_csv": str(queue_path),
             }
         )
         if not apply:
             print("DRY-RUN: no se ha modificado la base de datos.")
             return
 
-        role_ids = [int(link["role_id"]) for link in links]
+        role_ids = [
+            role_id
+            for decision in decisions
+            if decision["action"] != "skip_unclassified"
+            for role_id in decision["role_ids"]
+        ]
         role_ph = _placeholders(len(role_ids))
         await cur.execute(
             f"DELETE FROM works_person_roles WHERE works_person_roles_id IN ({role_ph})",
