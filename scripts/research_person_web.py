@@ -60,6 +60,7 @@ SOURCE_BOOST = {
 AUTHORITATIVE = {
     "tunearch.org",
     "imslp.org",
+    "thesession.org",
     "wikipedia.org",
     "wikidata.org",
     "viaf.org",

@@ -95,19 +95,25 @@ def _gemini_json(model: str, prompt: str) -> list[dict[str, Any]]:
     if not key:
         raise RuntimeError("falta GEMINI_API_KEY o secrets/gemini.prod.key")
     name = model or "gemini-flash-lite-latest"
-    response = httpx.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{name}:generateContent",
-        params={"key": key},
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.1,
-                "responseMimeType": "application/json",
-                "maxOutputTokens": 1200,
+    response = None
+    for attempt in range(3):
+        response = httpx.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{name}:generateContent",
+            params={"key": key},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "responseMimeType": "application/json",
+                    "maxOutputTokens": 1200,
+                },
             },
-        },
-        timeout=120,
-    )
+            timeout=120,
+        )
+        if response.status_code < 500:
+            break
+        time.sleep(2 * (attempt + 1))
+    assert response is not None
     response.raise_for_status()
     text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
     parsed = json.loads(text)
@@ -232,12 +238,21 @@ def thesession_sources(title: str) -> list[Source]:
         ).json()
     except (httpx.HTTPError, ValueError):
         return []
-    needle = title.casefold().strip()
+    def norm(value: str) -> str:
+        return re.sub(r"^the\s+", "", re.sub(r"[^a-z0-9]+", " ", value.casefold())).strip()
+
+    needle = norm(title)
     found: list[Source] = []
     for tune in data.get("tunes", [])[:10]:
         name = str(tune.get("name") or "")
         alias = str(tune.get("alias") or "")
-        if needle not in {name.casefold(), alias.casefold()}:
+        names = {norm(name), norm(alias)}
+        if not any(
+            value == needle
+            or (len(needle) >= 5 and (needle in value or value in needle))
+            for value in names
+            if value
+        ):
             continue
         found.append(
             Source(f"The Session: {name} ({tune.get('type')})", str(tune.get("url") or ""))
@@ -334,6 +349,80 @@ def valid_proposal(work: dict[str, Any], proposal: dict[str, Any], sources: list
     }
 
 
+async def apply_proposals(
+    proposals: list[dict[str, Any]], db_name: str, *, min_confidence: float
+) -> dict[str, int]:
+    settings = Settings()  # type: ignore[call-arg]
+    db = Database(settings.model_copy(update={"db_name": db_name}))
+    await db.connect()
+    applied = skipped = 0
+    try:
+        async with db.transaction() as conn, conn.cursor() as cur:
+            for proposal in proposals:
+                if (
+                    proposal.get("decision") not in {"anonymous", "traditional", "composer"}
+                    or float(proposal.get("confidence") or 0) < min_confidence
+                    or not proposal.get("authoritative")
+                    or not proposal.get("evidence")
+                ):
+                    skipped += 1
+                    continue
+                work_id = int(proposal["work_id"])
+                await cur.execute(
+                    "SELECT p.persons_name FROM works_person_roles r "
+                    "JOIN persons p ON p.persons_id=r.works_person_roles_person_id "
+                    "WHERE r.works_person_roles_work_id=%s AND r.works_person_roles_role_id=1",
+                    (work_id,),
+                )
+                existing = [str(row["persons_name"]) for row in await cur.fetchall()]
+                evidence = " | ".join(
+                    str(item.get("url") or "") for item in proposal.get("evidence", [])[:3]
+                )
+                if proposal["decision"] == "composer":
+                    name = str(proposal.get("composer_name") or "").strip()
+                    if len(str(proposal.get("title") or "").strip()) < 4:
+                        skipped += 1
+                        continue
+                    if not name or existing:
+                        skipped += 1
+                        continue
+                    await cur.execute(
+                        "SELECT persons_id FROM persons WHERE LOWER(TRIM(persons_name))=%s "
+                        "ORDER BY persons_visible DESC LIMIT 1",
+                        (name.casefold(),),
+                    )
+                    person = await cur.fetchone()
+                    if not person:
+                        skipped += 1
+                        continue
+                    await cur.execute(
+                        "INSERT INTO works_person_roles (works_person_roles_work_id, "
+                        "works_person_roles_person_id, works_person_roles_role_id, "
+                        "works_person_roles_order) VALUES (%s,%s,1,0) "
+                        "ON DUPLICATE KEY UPDATE works_person_roles_order=VALUES(works_person_roles_order)",
+                        (work_id, person["persons_id"]),
+                    )
+                    await cur.execute(
+                        "UPDATE works SET works_attr_type=NULL, "
+                        "works_attribution_note=%s WHERE id=%s",
+                        (f"Investigado: {evidence}"[:512], work_id),
+                    )
+                else:
+                    if existing:
+                        skipped += 1
+                        continue
+                    attr = "ANONIMA" if proposal["decision"] == "anonymous" else "TRADICIONAL"
+                    await cur.execute(
+                        "UPDATE works SET works_attr_type=%s, works_attribution_note=%s "
+                        "WHERE id=%s",
+                        (attr, f"Investigado: {evidence}"[:512], work_id),
+                    )
+                applied += 1
+            return {"applied": applied, "skipped": skipped}
+    finally:
+        await db.close()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--db", default="osap_storage")
@@ -341,6 +430,9 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--provider", default="gemini")
     ap.add_argument("--model", default="")
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--allow-prod", action="store_true")
+    ap.add_argument("--min-confidence", type=float, default=0.9)
     args = ap.parse_args()
 
     key = _load_groq_key()
@@ -387,6 +479,11 @@ def main() -> None:
         for proposal in proposals:
             writer.writerow({key: proposal.get(key) for key in writer.fieldnames})
     print({"proposals": len(proposals), "json": str(json_path), "csv": str(csv_path)})
+    if args.apply:
+        if not args.allow_prod:
+            raise SystemExit("Para aplicar propuestas usa --apply --allow-prod")
+        result = asyncio.run(apply_proposals(proposals, args.db, min_confidence=args.min_confidence))
+        print({"apply": result})
 
 
 if __name__ == "__main__":

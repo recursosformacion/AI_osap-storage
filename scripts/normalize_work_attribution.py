@@ -66,11 +66,20 @@ PLACEHOLDER_PATTERNS = (
         ),
         "DESCONOCIDO",
     ),
-    (re.compile(r"\banonymous\b|\banónim|\banonim|\banon\b", re.I), "ANONIMA"),
+    (
+        re.compile(
+            r"\bkomponist unbekannt\b|\bunknown\b|\bvarrious\b|"
+            r"\btranscribed from oral tradition\b|^composer\b",
+            re.I,
+        ),
+        "DESCONOCIDO",
+    ),
+    (re.compile(r"\banonymous\b|\banónim|\banonim|\banon\b|\banonymus\b", re.I), "ANONIMA"),
     (
         re.compile(
             r"\btraditional\b|\btradicional\b|\btraditionell\b|\btraditionnel\b|"
-            r"\btraditioneel\b|\bvolksweise\b|\bfolk (?:songs?|music)\b|\btrad\.?\b",
+            r"\btraditioneel\b|\btraditoineel\b|\bvolksweise\b|\bfolk (?:songs?|music)\b|"
+            r"\btrad\.?\b",
             re.I,
         ),
         "TRADICIONAL",
