@@ -124,19 +124,30 @@ def _gemini_json(model: str, prompt: str) -> list[dict[str, Any]]:
     return [item for item in parsed if isinstance(item, dict)]
 
 
-async def load_works(db_name: str, ids: list[int], limit: int) -> list[dict[str, Any]]:
+async def load_works(
+    db_name: str, ids: list[int], limit: int, missing_only: bool = False
+) -> list[dict[str, Any]]:
     settings = Settings()  # type: ignore[call-arg]
     db = Database(settings.model_copy(update={"db_name": db_name}))
     await db.connect()
     try:
         async with db.connection() as conn, conn.cursor() as cur:
-            where = [
-                "(UPPER(TRIM(COALESCE(w.works_attr_type, ''))) = 'DESCONOCIDO' "
-                "OR (NOT EXISTS (SELECT 1 FROM works_person_roles r "
+            no_composer = (
+                "NOT EXISTS (SELECT 1 FROM works_person_roles r "
                 " WHERE r.works_person_roles_work_id = w.id "
-                " AND r.works_person_roles_role_id = 1) "
-                " AND (w.works_attr_type IS NULL OR TRIM(w.works_attr_type) = '')))"
-            ]
+                " AND r.works_person_roles_role_id = 1)"
+            )
+            if missing_only:
+                where = [
+                    no_composer
+                    + " AND (w.works_attr_type IS NULL OR TRIM(w.works_attr_type) = '')"
+                ]
+            else:
+                where = [
+                    "UPPER(TRIM(COALESCE(w.works_attr_type, ''))) = 'DESCONOCIDO' OR ("
+                    + no_composer
+                    + " AND (w.works_attr_type IS NULL OR TRIM(w.works_attr_type) = ''))"
+                ]
             params: list[Any] = []
             if ids:
                 where.append(f"w.id IN ({', '.join(['%s'] * len(ids))})")
@@ -428,6 +439,7 @@ def main() -> None:
     ap.add_argument("--db", default="osap_storage")
     ap.add_argument("--id", action="append", type=int, default=[])
     ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--missing-only", action="store_true")
     ap.add_argument("--provider", default="gemini")
     ap.add_argument("--model", default="")
     ap.add_argument("--apply", action="store_true")
@@ -439,7 +451,7 @@ def main() -> None:
     if key and args.provider == "groq":
         os.environ["GROQ_API_KEY"] = key
 
-    works = asyncio.run(load_works(args.db, args.id, args.limit))
+    works = asyncio.run(load_works(args.db, args.id, args.limit, args.missing_only))
     proposals: list[dict[str, Any]] = []
     for index, work in enumerate(works, start=1):
         print(f"[{index}/{len(works)}] {work['id']} — {work.get('title')}")
