@@ -385,8 +385,22 @@ class SqlWorkRepository(WorkRepository):
             composers: dict[int, str] = {}
             for row in await cur.fetchall():
                 composers.setdefault(int(row["work_id"]), str(row["name"]))
+            await cur.execute(
+                "SELECT works_resources_work_id AS work_id, "
+                "GROUP_CONCAT(id ORDER BY id) AS ids "
+                "FROM works_resources "
+                f"WHERE works_resources_work_id IN ({placeholders}) "
+                "GROUP BY works_resources_work_id",
+                ids,
+            )
+            resources: dict[int, list[int]] = {}
+            for row in await cur.fetchall():
+                resources[int(row["work_id"])] = [
+                    int(value) for value in str(row["ids"] or "").split(",") if value
+                ]
         for row in rows:
             row["composer"] = composers.get(int(row["id"]))
+            row["resource_ids"] = resources.get(int(row["id"]), [])
         return rows
 
     async def count(self) -> int:
