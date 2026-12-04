@@ -96,7 +96,7 @@ def _gemini_json(model: str, prompt: str) -> list[dict[str, Any]]:
         raise RuntimeError("falta GEMINI_API_KEY o secrets/gemini.prod.key")
     name = model or "gemini-flash-lite-latest"
     response = None
-    for attempt in range(3):
+    for attempt in range(5):
         response = httpx.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{name}:generateContent",
             params={"key": key},
@@ -105,14 +105,14 @@ def _gemini_json(model: str, prompt: str) -> list[dict[str, Any]]:
                 "generationConfig": {
                     "temperature": 0.1,
                     "responseMimeType": "application/json",
-                    "maxOutputTokens": 1200,
+                    "maxOutputTokens": 4000,
                 },
             },
             timeout=120,
         )
         if response.status_code < 500:
             break
-        time.sleep(2 * (attempt + 1))
+        time.sleep(5 * (attempt + 1))
     assert response is not None
     response.raise_for_status()
     text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -488,3 +488,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
