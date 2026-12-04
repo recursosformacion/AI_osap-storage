@@ -185,6 +185,7 @@ def bing_sources(query: str, *, limit: int = 8) -> list[Source]:
     for block in re.findall(r'<li class="b_algo".*?</li>', response.text, re.S):
         href = re.search(r'<h2[^>]*>.*?<a[^>]+href="([^"]+)"', block, re.S)
         title = re.search(r"<h2[^>]*>.*?<a[^>]*>(.*?)</a>", block, re.S)
+        snippet = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
         if not href:
             continue
         url = _decode_bing(href.group(1))
@@ -194,6 +195,9 @@ def bing_sources(query: str, *, limit: int = 8) -> list[Source]:
             Source(
                 html_lib.unescape(re.sub("<[^>]+>", "", title.group(1))).strip() if title else url,
                 url,
+                html_lib.unescape(re.sub("<[^>]+>", " ", snippet.group(1))).strip()
+                if snippet
+                else "",
             )
         )
         if len(found) >= limit:
@@ -245,9 +249,9 @@ def collect_sources(work: dict[str, Any]) -> list[Source]:
     title = str(work.get("title") or "").strip()
     composer = str(work.get("composer") or "").strip()
     queries = [
-        f'"{title}" {composer}'.strip(),
-        f"{title} {composer} traditional composer".strip(),
-        f'site:imslp.org "{title}"',
+        f'"{title}" {composer} traditional'.strip(),
+        f'"{title}" folk tune dance'.strip(),
+        f'"{title}" polka waltz Volkstanz'.strip(),
     ]
     snippets: list[Source] = []
     with contextlib.suppress(Exception):
@@ -263,21 +267,31 @@ def collect_sources(work: dict[str, Any]) -> list[Source]:
     return fetch_sources(unique, max_pages=5)
 
 
+def _call_model(provider: str, model: str, user: str) -> list[dict[str, Any]]:
+    if provider == "gemini":
+        return _gemini_json(model, user)
+    return llm_client.call_json(provider, model, "Devuelve solo JSON válido.", user)
+
+
+PRIOR_PROMPT = """Clasifica la atribución de esta obra musical. No hay fuentes web útiles.
+No inventes un compositor: solo usa "composer" si estás muy seguro y puedes nombrarlo.
+Para melodías folclóricas, danzas o canciones populares sin autor conocido usa
+"traditional"; para obras explícitamente anónimas usa "anonymous". Si no lo sabes,
+usa "unknown". Devuelve un array JSON con work_id, decision, composer_name,
+confidence (0..1), notes y evidence (puede ser vacío)."""
+
+
 def extract(work: dict[str, Any], sources: list[Source], provider: str, model: str) -> dict[str, Any] | None:
     corpus = "\n\n".join(
         f"URL: {source.url}\nTITLE: {source.title}\nTEXT: {source.text[:7000]}"
         for source in sources
     )
-    if not corpus.strip():
-        return None
+    prompt = PROMPT if corpus.strip() else PRIOR_PROMPT
     user = (
-        f"{PROMPT}\n\nObra: {json.dumps(work, ensure_ascii=False)}\n\n"
+        f"{prompt}\n\nObra: {json.dumps(work, ensure_ascii=False)}\n\n"
         f"Fuentes:\n{corpus}"
     )
-    if provider == "gemini":
-        results = _gemini_json(model, user)
-    else:
-        results = llm_client.call_json(provider, model, "Devuelve solo JSON válido.", user)
+    results = _call_model(provider, model, user)
     for item in results:
         if not isinstance(item, dict):
             continue
@@ -313,6 +327,7 @@ def valid_proposal(work: dict[str, Any], proposal: dict[str, Any], sources: list
         "composer_name": composer,
         "confidence": round(confidence, 3),
         "authoritative": any(_domain(source.url) in AUTHORITATIVE for source in sources),
+        "basis": "sources" if sources else "model",
         "evidence": evidence,
         "notes": str(proposal.get("notes") or ""),
         "sources": [{"title": source.title, "url": source.url} for source in sources],
@@ -364,6 +379,7 @@ def main() -> None:
                 "composer_name",
                 "confidence",
                 "authoritative",
+                "basis",
                 "notes",
             ],
         )
