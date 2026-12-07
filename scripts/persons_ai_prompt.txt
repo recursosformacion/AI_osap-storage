@@ -13,6 +13,9 @@ Recibirás un array JSON con registros de personas. Cada registro puede tener lo
 - persons_biography_summary
 - persons_biography_era
 - persons_biography_references
+- persons_nationality
+- persons_biography_key_works
+- persons_biography_key_fact
 - persons_image_url
 - works: array con hasta 5 títulos de obras de esa persona. Es CONTEXTO para desambiguar; no forma parte del nombre ni debe modificarse. Devuélvelo tal cual.
 

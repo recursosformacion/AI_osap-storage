@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily OSAP works enrichment pipeline timer
+
+[Timer]
+OnCalendar=*-*-* 05:30:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
