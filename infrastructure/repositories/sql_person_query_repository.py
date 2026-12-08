@@ -142,6 +142,36 @@ class SqlPersonQueryRepository:
             "WHERE r.works_person_roles_person_id = p.persons_id "
             f"AND {_ANY_ROLE.replace('__ROLES__', roles_sql)})"
         )
+        order_sql = "ORDER BY p.persons_name"
+        order_params: list[Any] = []
+        if q and q.strip():
+            pattern = _like_pattern(q)
+            clean = q.strip().strip("*?").strip()
+            esc = _escape_like(clean) if clean else ""
+            if esc:
+                order_sql = (
+                    "ORDER BY CASE "
+                    "WHEN p.persons_name = %s THEN 0 "
+                    "WHEN p.persons_name LIKE %s ESCAPE '\\\\' "
+                    "  OR p.persons_name LIKE %s ESCAPE '\\\\' "
+                    "  OR p.persons_name LIKE %s ESCAPE '\\\\' "
+                    "  OR p.persons_name LIKE %s ESCAPE '\\\\' THEN 1 "
+                    "WHEN p.persons_name LIKE %s ESCAPE '\\\\' THEN 2 "
+                    "ELSE 3 END, "
+                    "(SELECT COUNT(DISTINCT r2.works_person_roles_work_id) "
+                    " FROM works_person_roles r2 "
+                    " WHERE r2.works_person_roles_person_id = p.persons_id "
+                    f" AND {_ANY_ROLE.replace('__ROLES__', roles_sql)}) DESC, "
+                    "p.persons_name"
+                )
+                order_params = [
+                    clean,
+                    f"{esc} %",
+                    f"% {esc}",
+                    f"% {esc} %",
+                    f"{esc},%",
+                    pattern,
+                ]
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT COUNT(*) AS total FROM persons p "
@@ -160,8 +190,8 @@ class SqlPersonQueryRepository:
                 "p.persons_biography_nationality AS biography_nationality "
                 f"FROM persons p {candidate_join} "
                 f"WHERE {where_sql}{role_guard} "
-                "ORDER BY p.persons_name LIMIT %s OFFSET %s",
-                [*all_params, limit, offset],
+                f"{order_sql} LIMIT %s OFFSET %s",
+                [*all_params, *order_params, limit, offset],
             )
             items = [dict(row) for row in await cur.fetchall()]
             await self._attach_counts(cur, items, roles_sql)
