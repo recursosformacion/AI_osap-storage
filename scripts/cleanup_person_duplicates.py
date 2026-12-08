@@ -202,9 +202,23 @@ def main() -> int:
     with conn.cursor() as cur:
         cur.execute(
             "SELECT p.persons_id, p.persons_name, COALESCE(p.persons_source_system,'') src, "
+            "p.persons_birth_year, p.persons_death_year, "
             "(SELECT COUNT(*) FROM works_person_roles r WHERE r.works_person_roles_person_id=p.persons_id "
             "AND r.works_person_roles_role_id=1) obras FROM persons p")
         persons = cur.fetchall()
+
+    def _year_int(raw: object) -> int | None:
+        m = re.search(r"\b(1\d{3}|20\d{2})\b", str(raw or ""))
+        return int(m.group(1)) if m else None
+
+    def _years_conflict(a: dict, b: dict) -> bool:
+        ab, bb = _year_int(a.get("persons_birth_year")), _year_int(b.get("persons_birth_year"))
+        if ab and bb and abs(ab - bb) > 3:
+            return True
+        ad, bd = _year_int(a.get("persons_death_year")), _year_int(b.get("persons_death_year"))
+        if ad and bd and abs(ad - bd) > 3:
+            return True
+        return False
 
     for p in persons:
         toks = clean_tokens(p["persons_name"])
@@ -240,7 +254,10 @@ def main() -> int:
             continue
         autos, reviews = [], []
         for m in members[1:]:
-            verdict = classify(keeper["tokens"], m["tokens"], surname)
+            if _years_conflict(keeper, m):
+                verdict = "REVIEW (years)"
+            else:
+                verdict = classify(keeper["tokens"], m["tokens"], surname)
             (autos if verdict == "AUTO" else reviews).append((m, verdict))
         if autos:
             plan.append((keeper, [m for m, _ in autos]))
