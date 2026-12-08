@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import subprocess
+import sys
 import time
 from typing import Any
 from urllib.parse import quote
@@ -382,11 +384,29 @@ def main() -> int:
                         for pid in newly_checked:
                             fh.write(pid + "\n")
 
+        # Paso 3: fusión automática segura de compositores duplicados (con guard de años)
+        dups_merged = 0
+        cleanup_script = ROOT / "scripts" / "cleanup_person_duplicates.py"
+        if cleanup_script.exists():
+            cmd = [sys.executable, str(cleanup_script)]
+            if do_apply:
+                cmd.append("--apply")
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if proc.returncode == 0:
+                m_app = re.search(r"APLICADO:\s*(\d+)\s+personas fusionadas", proc.stdout)
+                m_dry = re.search(r"miembros AUTO=(\d+)", proc.stdout)
+                if m_app:
+                    dups_merged = int(m_app.group(1))
+                elif m_dry:
+                    dups_merged = int(m_dry.group(1))
+            else:
+                _log(f"warn: cleanup_person_duplicates rc={proc.returncode}: {(proc.stderr or proc.stdout).strip()[:200]}")
+
         mode = "APPLY" if do_apply else "DRY-RUN"
         _log(
             f"ok ({mode}): det_nat={det_nat} det_era={det_era} "
             f"wikidata_consultados={wd_checked_now} coincidencias={wd_matched} "
-            f"(nat=+{wd_nat}, img=+{wd_img}, fechas=+{wd_dates})"
+            f"(nat=+{wd_nat}, img=+{wd_img}, fechas=+{wd_dates}) dups_auto={dups_merged}"
         )
         return 0
     finally:
