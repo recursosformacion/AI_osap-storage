@@ -99,7 +99,7 @@ def main() -> int:
                         )
                         for wid in wids:
                             cur.execute(
-                                "UPDATE works SET works_attribution_type = 'TRADITIONAL' WHERE id = %s",
+                                "UPDATE works SET works_attr_type = 'TRADITIONAL' WHERE id = %s",
                                 (wid,),
                             )
                         conn.commit()
