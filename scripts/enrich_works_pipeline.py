@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -24,6 +25,80 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 LOG = ROOT / "data" / "enrich_works_pipeline.log"
+
+_NOTE_MAP_EN = {
+    "c": "C", "d": "D", "e": "E", "f": "F", "g": "G", "a": "A", "b": "B", "h": "B",
+    "do": "C", "re": "D", "ré": "D", "mi": "E", "fa": "F", "sol": "G", "la": "A", "si": "B",
+}
+_ACC_MAP = {
+    "": "",
+    "#": "♯", "♯": "♯", "sharp": "♯", "-sharp": "♯", " sharp": "♯",
+    "sostenido": "♯", "dièse": "♯", "is": "♯",
+    "b": "♭", "♭": "♭", "flat": "♭", "-flat": "♭", " flat": "♭",
+    "bemol": "♭", "bémol": "♭", "es": "♭",
+}
+_KEY_EN_RE = re.compile(
+    r"\b(?:in|en)\s+([A-Ga-g])(?:\s*[-]?\s*(flat|sharp|♭|♯|#))?\s+(major|minor)\b",
+    re.IGNORECASE,
+)
+_KEY_ES_FR_RE = re.compile(
+    r"\b(?:en|in)\s+(do|re|r[eé]|mi|fa|sol|la|si)(?:\s+(bemol|b[eé]mol|sostenido|di[eè]se))?\s+(mayor|menor|majeur|mineur)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_musical_key(title: str | None) -> str | None:
+    if not title:
+        return None
+    m = _KEY_EN_RE.search(title)
+    if m:
+        note = _NOTE_MAP_EN.get(m.group(1).lower())
+        acc = _ACC_MAP.get((m.group(2) or "").strip().lower(), "")
+        mode = m.group(3).lower()
+        if note:
+            return f"{note}{acc} {mode}"
+    m2 = _KEY_ES_FR_RE.search(title)
+    if m2:
+        note = _NOTE_MAP_EN.get(m2.group(1).lower())
+        acc = _ACC_MAP.get((m2.group(2) or "").strip().lower(), "")
+        raw_mode = m2.group(3).lower()
+        mode = "major" if raw_mode in ("mayor", "majeur") else "minor"
+        if note:
+            return f"{note}{acc} {mode}"
+    return None
+
+
+def _backfill_musical_key(
+    conn: pymysql.Connection, *, do_apply: bool, batch_size: int
+) -> tuple[int, int]:
+    """Extrae `works_musical_key` desde el título cuando está vacío (sin modificar el título)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, COALESCE(NULLIF(TRIM(works_title), ''), works_song_name) AS title
+            FROM works
+            WHERE (works_musical_key IS NULL OR TRIM(works_musical_key) = '')
+              AND (works_title IS NOT NULL OR works_song_name IS NOT NULL)
+            """
+        )
+        updates: list[tuple[str, str]] = []
+        for row in cur.fetchall():
+            extracted = _extract_musical_key(row["title"])
+            if extracted:
+                updates.append((extracted, str(row["id"])))
+        applied = 0
+        if do_apply and updates:
+            step = max(100, int(batch_size))
+            for start in range(0, len(updates), step):
+                chunk = updates[start : start + step]
+                cur.executemany(
+                    "UPDATE works SET works_musical_key = %s "
+                    "WHERE id = %s AND (works_musical_key IS NULL OR TRIM(works_musical_key) = '')",
+                    chunk,
+                )
+                conn.commit()
+                applied += len(chunk)
+        return len(updates), applied
 
 
 def _log(message: str) -> None:
@@ -159,11 +234,15 @@ def main() -> int:
         resolved, applied, after_filled, total_works = _backfill_instrumentation(
             conn, do_apply=do_apply, batch_size=args.batch_size
         )
+        keys_resolved, keys_applied = _backfill_musical_key(
+            conn, do_apply=do_apply, batch_size=args.batch_size
+        )
         mode = "APPLY" if do_apply else "DRY-RUN"
         pct = 100.0 * after_filled / total_works if total_works else 0.0
         _log(
             f"ok ({mode}): instrumentation resueltas={resolved} actualizadas={applied} "
-            f"cobertura_instr={after_filled}/{total_works} ({pct:.1f}%)"
+            f"cobertura_instr={after_filled}/{total_works} ({pct:.1f}%) "
+            f"musical_key resueltas={keys_resolved} actualizadas={keys_applied}"
         )
         return 0
     finally:
