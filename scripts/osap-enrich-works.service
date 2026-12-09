@@ -1,11 +1,12 @@
 [Unit]
-Description=OSAP unified daily works enrichment (epochs + instrumentation)
-After=network.target mysql.service
+Description=OSAP unified daily works enrichment (epochs + instrumentation + key + Wikidata)
+After=network-online.target mysql.service
+Wants=network-online.target
 
 [Service]
 Type=oneshot
 User=ocw
 WorkingDirectory=/home/ocw/openmusicrepository.com/osap-storage
-ExecStart=/home/ocw/openmusicrepository.com/osap-storage/.venv/bin/python /home/ocw/openmusicrepository.com/osap-storage/scripts/enrich_works_pipeline.py --apply --allow-prod
+ExecStart=/home/ocw/openmusicrepository.com/osap-storage/.venv/bin/python /home/ocw/openmusicrepository.com/osap-storage/scripts/enrich_works_pipeline.py --apply --allow-prod --wikidata-limit 400 --sleep 0.15
 Nice=15
 IOSchedulingClass=idle

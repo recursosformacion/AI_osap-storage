@@ -7,6 +7,6 @@ Wants=network-online.target
 Type=oneshot
 User=ocw
 WorkingDirectory=/home/ocw/openmusicrepository.com/osap-storage
-ExecStart=/home/ocw/openmusicrepository.com/osap-storage/.venv/bin/python /home/ocw/openmusicrepository.com/osap-storage/scripts/enrich_persons_pipeline.py --apply --allow-prod --wikidata-limit 150
+ExecStart=/home/ocw/openmusicrepository.com/osap-storage/.venv/bin/python /home/ocw/openmusicrepository.com/osap-storage/scripts/enrich_persons_pipeline.py --apply --allow-prod --wikidata-limit 1000 --sleep 0.15
 Nice=15
 IOSchedulingClass=idle

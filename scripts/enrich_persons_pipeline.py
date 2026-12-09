@@ -181,8 +181,9 @@ def _lookup_wikidata_person(
         params={
             "action": "wbgetentities",
             "ids": "|".join(qids),
-            "props": "claims|descriptions",
+            "props": "claims|descriptions|sitelinks",
             "languages": "es|en",
+            "sitefilter": "eswiki|enwiki",
             "format": "json",
         },
     )
@@ -222,13 +223,53 @@ def _lookup_wikidata_person(
             if img_name
             else None
         )
+        sitelinks = ent.get("sitelinks") or {}
+        es_title = (sitelinks.get("eswiki") or {}).get("title")
+        en_title = (sitelinks.get("enwiki") or {}).get("title")
+        descriptions = ent.get("descriptions") or {}
+        wd_desc = (
+            str((descriptions.get("es") or {}).get("value") or "").strip()
+            or str((descriptions.get("en") or {}).get("value") or "").strip()
+            or None
+        )
         return {
             "qid": qid,
             "birth_year": wd_b,
             "death_year": wd_d,
             "nationality": nationality,
             "image_url": image_url,
+            "es_title": es_title,
+            "en_title": en_title,
+            "wd_desc": wd_desc,
         }
+    return None
+
+
+def _fetch_wikipedia_summary(
+    client: httpx.Client,
+    *,
+    es_title: str | None,
+    en_title: str | None,
+    fallback_desc: str | None,
+) -> str | None:
+    """Obtiene un resumen biográfico verificado de Wikipedia (es -> en) o descripción de Wikidata."""
+    for lang, title in (("es", es_title), ("en", en_title)):
+        if not title:
+            continue
+        url = f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{quote(title.replace(' ', '_'), safe='')}"
+        try:
+            r = client.get(url)
+            if r.status_code == 200:
+                data = r.json()
+                if data.get("type") == "disambiguation":
+                    continue
+                extract = str(data.get("extract") or "").strip()
+                if len(extract) >= 40:
+                    return extract[:1500]
+        except Exception:
+            continue
+    if fallback_desc and len(fallback_desc) >= 12:
+        return fallback_desc[:500]
     return None
 
 
@@ -239,7 +280,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--allow-prod", action="store_true")
     parser.add_argument("--wikidata-limit", type=int, default=150)
-    parser.add_argument("--sleep", type=float, default=0.35)
+    parser.add_argument("--sleep", type=float, default=0.15)
+    parser.add_argument("--recheck-missing-bio", action="store_true")
     args = parser.parse_args()
 
     do_apply = bool(args.apply and not args.dry_run)
@@ -308,31 +350,42 @@ def main() -> int:
             wd_nat = 0
             wd_img = 0
             wd_dates = 0
+            wd_bio = 0
+            wd_qid = 0
 
             if wd_limit > 0:
                 cur.execute(
                     """
                     SELECT p.persons_id, p.persons_name, p.persons_birth_year, p.persons_death_year,
-                           p.persons_nationality, p.persons_image_url,
-                           COUNT(wpr.works_person_roles_work_id) AS wcount
+                           p.persons_nationality, p.persons_image_url, p.persons_biography_summary,
+                           COALESCE(wc.wcount, 0) AS wcount
                     FROM persons p
-                    LEFT JOIN works_person_roles wpr
-                      ON wpr.works_person_roles_person_id = p.persons_id
-                     AND wpr.works_person_roles_role_id = 1
+                    LEFT JOIN (
+                      SELECT works_person_roles_person_id AS pid, COUNT(*) AS wcount
+                      FROM works_person_roles
+                      WHERE works_person_roles_role_id = 1
+                      GROUP BY works_person_roles_person_id
+                    ) wc ON wc.pid = p.persons_id
                     WHERE p.persons_visible = 1
                       AND (
                         p.persons_nationality IS NULL OR TRIM(p.persons_nationality) = ''
                         OR p.persons_image_url IS NULL OR TRIM(p.persons_image_url) = ''
+                        OR p.persons_biography_summary IS NULL OR TRIM(p.persons_biography_summary) = ''
                       )
-                    GROUP BY p.persons_id, p.persons_name, p.persons_birth_year, p.persons_death_year,
-                             p.persons_nationality, p.persons_image_url
                     ORDER BY wcount DESC, p.persons_id ASC
                     LIMIT %s
                     """,
                     (wd_limit + len(checked) + 200,),
                 )
                 candidates = [
-                    r for r in cur.fetchall() if str(r["persons_id"]) not in checked
+                    r for r in cur.fetchall()
+                    if (
+                        str(r["persons_id"]) not in checked
+                        or (
+                            args.recheck_missing_bio
+                            and not str(r.get("persons_biography_summary") or "").strip()
+                        )
+                    )
                 ][:wd_limit]
 
                 country_cache: dict[str, str | None] = {}
@@ -368,12 +421,35 @@ def main() -> int:
                                 sets.append("persons_death_year = %s")
                                 vals.append(info["death_year"])
                                 wd_dates += 1
+                            if not str(row.get("persons_biography_summary") or "").strip():
+                                bio = _fetch_wikipedia_summary(
+                                    client,
+                                    es_title=info.get("es_title"),
+                                    en_title=info.get("en_title"),
+                                    fallback_desc=info.get("wd_desc"),
+                                )
+                                if bio:
+                                    sets.append("persons_biography_summary = %s")
+                                    vals.append(bio)
+                                    wd_bio += 1
                             if do_apply and sets:
                                 vals.append(pid)
                                 cur.execute(
                                     f"UPDATE persons SET {', '.join(sets)} WHERE persons_id = %s",
                                     tuple(vals),
                                 )
+                            if do_apply and info.get("qid"):
+                                try:
+                                    cur.execute(
+                                        "INSERT IGNORE INTO persons_identity (persons_id, identity_type, identity_value) "
+                                        "VALUES (%s, 'wikidata_qid', %s)",
+                                        (pid, str(info["qid"])),
+                                    )
+                                    if cur.rowcount > 0:
+                                        wd_qid += 1
+                                except Exception:
+                                    pass
+                            if do_apply:
                                 conn.commit()
                         if args.sleep > 0:
                             time.sleep(args.sleep)
@@ -406,7 +482,7 @@ def main() -> int:
         _log(
             f"ok ({mode}): det_nat={det_nat} det_era={det_era} "
             f"wikidata_consultados={wd_checked_now} coincidencias={wd_matched} "
-            f"(nat=+{wd_nat}, img=+{wd_img}, fechas=+{wd_dates}) dups_auto={dups_merged}"
+            f"(nat=+{wd_nat}, img=+{wd_img}, fechas=+{wd_dates}, bio=+{wd_bio}, qid=+{wd_qid}) dups_auto={dups_merged}"
         )
         return 0
     finally:

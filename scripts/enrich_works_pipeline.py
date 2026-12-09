@@ -18,13 +18,19 @@ import re
 import subprocess
 import sys
 import time
+from typing import Any
+from urllib.parse import quote
 
+import httpx
 import pymysql
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 LOG = ROOT / "data" / "enrich_works_pipeline.log"
+CHECKED_WORKS_FILE = ROOT / "data" / "enrich_works_wikidata_checked.txt"
+WD_API = "https://www.wikidata.org/w/api.php"
+USER_AGENT = "OSAP-Music-Catalogue/1.0 (https://openmusicrepository.com; contact@openmusicrepository.com)"
 
 _NOTE_MAP_EN = {
     "c": "C", "d": "D", "e": "E", "f": "F", "g": "G", "a": "A", "b": "B", "h": "B",
@@ -192,6 +198,234 @@ def _backfill_instrumentation(
         return len(updates), applied, before_filled + (applied if do_apply else len(updates)), total_works
 
 
+def _wd_entity_ids(claims: dict[str, Any], prop: str) -> list[str]:
+    out: list[str] = []
+    for item in claims.get(prop) or []:
+        qid = (
+            item.get("mainsnak", {})
+            .get("datavalue", {})
+            .get("value", {})
+            .get("id")
+        )
+        if isinstance(qid, str) and qid.startswith("Q"):
+            out.append(qid)
+    return out
+
+
+def _wd_year(claims: dict[str, Any], prop: str) -> int | None:
+    for item in claims.get(prop) or []:
+        time_val = (
+            item.get("mainsnak", {})
+            .get("datavalue", {})
+            .get("value", {})
+            .get("time")
+        )
+        if isinstance(time_val, str):
+            m = re.match(r"^[+-]?0*(\d{3,4})-", time_val)
+            if m:
+                y = int(m.group(1))
+                if 800 <= y <= 2100:
+                    return y
+    return None
+
+
+def _wd_string(claims: dict[str, Any], prop: str) -> str | None:
+    for item in claims.get(prop) or []:
+        val = item.get("mainsnak", {}).get("datavalue", {}).get("value")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _fetch_work_wikipedia_summary(
+    client: httpx.Client,
+    *,
+    es_title: str | None,
+    en_title: str | None,
+    fallback_desc: str | None,
+) -> str | None:
+    for lang, title in (("es", es_title), ("en", en_title)):
+        if not title:
+            continue
+        url = f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{quote(title.replace(' ', '_'), safe='')}"
+        try:
+            r = client.get(url)
+            if r.status_code == 200:
+                data = r.json()
+                if data.get("type") == "disambiguation":
+                    continue
+                extract = str(data.get("extract") or "").strip()
+                if len(extract) >= 40:
+                    return extract[:1500]
+        except Exception:
+            continue
+    if fallback_desc and len(fallback_desc) >= 12:
+        return fallback_desc[:500]
+    return None
+
+
+def _lookup_wikidata_work(
+    client: httpx.Client, title: str, composer_name: str, composer_qid: str
+) -> dict[str, Any] | None:
+    for query in (f"{title} {composer_name}", title):
+        r = client.get(
+            WD_API,
+            params={
+                "action": "wbsearchentities",
+                "search": query[:140],
+                "language": "en",
+                "type": "item",
+                "limit": 5,
+                "format": "json",
+            },
+        )
+        if r.status_code != 200:
+            continue
+        hits = r.json().get("search") or []
+        qids = [h["id"] for h in hits if isinstance(h, dict) and h.get("id")]
+        if not qids:
+            continue
+        r2 = client.get(
+            WD_API,
+            params={
+                "action": "wbgetentities",
+                "ids": "|".join(qids),
+                "props": "claims|descriptions|sitelinks",
+                "languages": "es|en",
+                "sitefilter": "eswiki|enwiki",
+                "format": "json",
+            },
+        )
+        if r2.status_code != 200:
+            continue
+        entities = r2.json().get("entities") or {}
+        for qid in qids:
+            ent = entities.get(qid) or {}
+            claims = ent.get("claims") or {}
+            # Validación estricta: P86 (compositor) debe coincidir exactamente con el QID del compositor
+            if composer_qid not in _wd_entity_ids(claims, "P86"):
+                continue
+            year = _wd_year(claims, "P571") or _wd_year(claims, "P1191")
+            catalogue = _wd_string(claims, "P528")
+            sitelinks = ent.get("sitelinks") or {}
+            es_title = (sitelinks.get("eswiki") or {}).get("title")
+            en_title = (sitelinks.get("enwiki") or {}).get("title")
+            descriptions = ent.get("descriptions") or {}
+            wd_desc = (
+                str((descriptions.get("es") or {}).get("value") or "").strip()
+                or str((descriptions.get("en") or {}).get("value") or "").strip()
+                or None
+            )
+            return {
+                "qid": qid,
+                "year": year,
+                "catalogue": catalogue,
+                "es_title": es_title,
+                "en_title": en_title,
+                "wd_desc": wd_desc,
+            }
+    return None
+
+
+def _enrich_works_wikidata(
+    conn: pymysql.Connection, *, do_apply: bool, limit: int, sleep_s: float
+) -> tuple[int, int, int, int, int]:
+    """Enriquece `works_year`, `works_catalogue` y `works_description` desde Wikidata/Wikipedia."""
+    if limit <= 0:
+        return 0, 0, 0, 0, 0
+    checked: set[str] = set()
+    if CHECKED_WORKS_FILE.exists():
+        checked = {
+            line.strip()
+            for line in CHECKED_WORKS_FILE.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT w.id,
+                   COALESCE(NULLIF(TRIM(w.works_title), ''), w.works_song_name) AS title,
+                   w.works_year, w.works_catalogue, w.works_description,
+                   p.persons_name AS composer_name,
+                   pi.identity_value AS composer_qid
+            FROM works w
+            JOIN works_person_roles wpr
+              ON wpr.works_person_roles_work_id = w.id AND wpr.works_person_roles_role_id = 1
+            JOIN persons p ON p.persons_id = wpr.works_person_roles_person_id
+            JOIN persons_identity pi
+              ON pi.persons_id = p.persons_id AND pi.identity_type = 'wikidata_qid'
+            WHERE pi.identity_value LIKE 'Q%%'
+              AND w.works_title IS NOT NULL AND TRIM(w.works_title) <> ''
+              AND (
+                w.works_description IS NULL OR TRIM(w.works_description) = ''
+                OR w.works_year IS NULL OR TRIM(CAST(w.works_year AS CHAR)) = ''
+                OR w.works_catalogue IS NULL OR TRIM(w.works_catalogue) = ''
+              )
+            ORDER BY w.id ASC
+            LIMIT %s
+            """,
+            (limit + len(checked) + 200,),
+        )
+        candidates = [r for r in cur.fetchall() if str(r["id"]) not in checked][:limit]
+
+        consulted = 0
+        matched = 0
+        upd_year = 0
+        upd_cat = 0
+        upd_desc = 0
+        newly_checked: list[str] = []
+        with httpx.Client(timeout=15.0, headers={"User-Agent": USER_AGENT}) as client:
+            for row in candidates:
+                wid = str(row["id"])
+                title = str(row["title"] or "").strip()
+                composer_name = str(row["composer_name"] or "").strip()
+                composer_qid = str(row["composer_qid"] or "").strip()
+                if not title or not composer_qid:
+                    continue
+                consulted += 1
+                newly_checked.append(wid)
+                info = _lookup_wikidata_work(client, title, composer_name, composer_qid)
+                if info:
+                    matched += 1
+                    sets: list[str] = []
+                    vals: list[Any] = []
+                    if not str(row.get("works_year") or "").strip() and info.get("year") is not None:
+                        sets.append("works_year = %s")
+                        vals.append(str(info["year"]))
+                        upd_year += 1
+                    if not str(row.get("works_catalogue") or "").strip() and info.get("catalogue"):
+                        sets.append("works_catalogue = %s")
+                        vals.append(str(info["catalogue"])[:120])
+                        upd_cat += 1
+                    if not str(row.get("works_description") or "").strip():
+                        desc = _fetch_work_wikipedia_summary(
+                            client,
+                            es_title=info.get("es_title"),
+                            en_title=info.get("en_title"),
+                            fallback_desc=info.get("wd_desc"),
+                        )
+                        if desc:
+                            sets.append("works_description = %s")
+                            vals.append(desc)
+                            upd_desc += 1
+                    if do_apply and sets:
+                        vals.append(wid)
+                        cur.execute(
+                            f"UPDATE works SET {', '.join(sets)} WHERE id = %s",
+                            tuple(vals),
+                        )
+                        conn.commit()
+                if sleep_s > 0:
+                    time.sleep(sleep_s)
+
+        if do_apply and newly_checked:
+            CHECKED_WORKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with CHECKED_WORKS_FILE.open("a", encoding="utf-8") as fh:
+                for wid in newly_checked:
+                    fh.write(wid + "\n")
+        return consulted, matched, upd_year, upd_cat, upd_desc
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Pipeline unificado de enriquecimiento de obras")
     parser.add_argument("--config", default=str(ROOT / "config.yaml"))
@@ -199,6 +433,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--allow-prod", action="store_true")
     parser.add_argument("--batch-size", type=int, default=5000)
+    parser.add_argument("--wikidata-limit", type=int, default=200)
+    parser.add_argument("--sleep", type=float, default=0.15)
     args = parser.parse_args()
 
     do_apply = bool(args.apply and not args.dry_run)
@@ -237,12 +473,17 @@ def main() -> int:
         keys_resolved, keys_applied = _backfill_musical_key(
             conn, do_apply=do_apply, batch_size=args.batch_size
         )
+        wd_cons, wd_match, wd_year, wd_cat, wd_desc = _enrich_works_wikidata(
+            conn, do_apply=do_apply, limit=args.wikidata_limit, sleep_s=args.sleep
+        )
         mode = "APPLY" if do_apply else "DRY-RUN"
         pct = 100.0 * after_filled / total_works if total_works else 0.0
         _log(
             f"ok ({mode}): instrumentation resueltas={resolved} actualizadas={applied} "
             f"cobertura_instr={after_filled}/{total_works} ({pct:.1f}%) "
-            f"musical_key resueltas={keys_resolved} actualizadas={keys_applied}"
+            f"musical_key resueltas={keys_resolved} actualizadas={keys_applied} "
+            f"wikidata_works consultadas={wd_cons} coincidencias={wd_match} "
+            f"(year=+{wd_year}, cat=+{wd_cat}, desc=+{wd_desc})"
         )
         return 0
     finally:
