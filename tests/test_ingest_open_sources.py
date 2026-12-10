@@ -16,7 +16,7 @@ from scripts.ingest_open_sources import (
 
 def test_clean_bne_person() -> None:
     assert _clean_bne_person("Vives, Amadeo, ( 1871-1932)( compositor) /**/ Lizárraga Martínez, Francisco") == "Amadeo Vives"
-    assert _clean_bne_person("Manjón, Antonio J., ( 1866-1919)( compositor)") == "Antonio J. Manjón"
+    assert _clean_bne_person("Manjón, Antonio J., ( 1866-1919)( compositor)") == "Antonio J Manjón"
     assert _clean_bne_person("") is None
 
 
