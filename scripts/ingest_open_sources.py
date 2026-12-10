@@ -795,12 +795,6 @@ async def _ingest_items(
                 if first_resource_id is None:
                     first_resource_id = int(cur.lastrowid)
 
-            if first_resource_id is not None:
-                await cur.execute(
-                    "UPDATE works SET reference_resource_id = %s WHERE id = %s",
-                    (first_resource_id, work_id),
-                )
-
             stats["added"] += 1
             if stats["added"] % 250 == 0:
                 await conn.commit()
