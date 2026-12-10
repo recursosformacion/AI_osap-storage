@@ -252,6 +252,191 @@ def iter_humdrum(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestIt
                 return
 
 
+def iter_crim_choral(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera misas y motetes corales renacentistas de CRIM (`CRIM-Project/CRIM-online`, CC-BY, .mei)."""
+    hdrs = _github_headers()
+    repo = "CRIM-Project/CRIM-online"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "master")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  crim_choral error: {exc}", flush=True)
+        return
+    emitted = 0
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        if not rel_path.lower().endswith(".mei"):
+            continue
+        origin_id = f"{repo}:{rel_path}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        yield IngestItem(
+            origin="CRIM_CHORAL",
+            origin_id=origin_id[:255],
+            title=_clean_stem_title(rel_path)[:255],
+            composer=None,
+            attr_type="ATRIBUIDA",
+            license="CC-BY-4.0",
+            public_domain=1,
+            source_url=html_url,
+            source_name="CRIM — Citations: The Renaissance Imitation Mass",
+            rep_type="mei",
+            resources=[
+                IngestResource(
+                    res_type="MEI",
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
+def iter_openscore_lieder(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera obras vocales y lieder de `OpenScore/Lieder` (CC0, .mscx/.mxl)."""
+    hdrs = _github_headers()
+    repo = "OpenScore/Lieder"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "main")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  openscore_lieder error: {exc}", flush=True)
+        return
+    emitted = 0
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        low = rel_path.lower()
+        if not (low.endswith(".mscx") or low.endswith(".mxl") or low.endswith(".musicxml")):
+            continue
+        parts = rel_path.split("/")
+        # OpenScore/Lieder/scores/<Composer>/<Collection>/<Piece>/<file>
+        composer = None
+        if len(parts) >= 3 and parts[0] == "scores":
+            composer = _clean_bne_person(parts[1].replace("_", " "))
+        res_type = "MXL" if low.endswith(".mxl") else ("MusicXML" if low.endswith(".musicxml") else "MSCZ")
+        origin_id = f"{repo}:{rel_path}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        title_src = parts[-2] if len(parts) >= 2 and Path(rel_path).stem.lower().startswith("lc") else rel_path
+        yield IngestItem(
+            origin="OPENSCORE",
+            origin_id=origin_id[:255],
+            title=_clean_stem_title(title_src)[:255],
+            composer=composer[:255] if composer else None,
+            attr_type="ATRIBUIDA" if composer else "ANONIMA",
+            license="CC0-1.0",
+            public_domain=1,
+            source_url=html_url,
+            source_name="OpenScore Lieder",
+            rep_type="score",
+            resources=[
+                IngestResource(
+                    res_type=res_type,
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
+def iter_mutopia_ly(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera partituras LilyPond (.ly) de `MutopiaProject/MutopiaProject` (dominio público)."""
+    hdrs = _github_headers()
+    repo = "MutopiaProject/MutopiaProject"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "master")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  mutopia_ly error: {exc}", flush=True)
+        return
+    emitted = 0
+    seen_dirs: set[str] = set()
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        if not rel_path.startswith("ftp/") or not rel_path.lower().endswith(".ly"):
+            continue
+        parts = rel_path.split("/")
+        # ftp/<Composer>/<Catalogue>/<Piece>/<file>.ly
+        if len(parts) < 4:
+            continue
+        work_dir = "/".join(parts[:4])
+        if work_dir in seen_dirs:
+            continue
+        seen_dirs.add(work_dir)
+        composer = _clean_bne_person(re.sub(r"([a-z])([A-Z])", r"\1 \2", parts[1]))
+        title = _clean_stem_title(parts[3])
+        catalogue = parts[2] if len(parts) > 2 else None
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        yield IngestItem(
+            origin="MUTOPIA_LY",
+            origin_id=work_dir[:255],
+            title=title[:255],
+            composer=composer[:255] if composer else None,
+            attr_type="ATRIBUIDA" if composer else "ANONIMA",
+            catalogue=catalogue[:64] if catalogue else None,
+            license="Public Domain (Mutopia)",
+            public_domain=1,
+            source_url=html_url,
+            source_name="Mutopia Project (LilyPond)",
+            rep_type="lilypond",
+            resources=[
+                IngestResource(
+                    res_type="LY",
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
 def iter_archive_org(limit: int = 0) -> Iterator[IngestItem]:
     """Itera partituras públicas de Internet Archive (`collection:sheetmusic`)."""
     page = 1
@@ -315,6 +500,191 @@ def iter_archive_org(limit: int = 0) -> Iterator[IngestItem]:
             emitted += 1
             if limit > 0 and emitted >= limit:
                 return
+
+
+def iter_crim_choral(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera misas y motetes corales renacentistas de CRIM (`CRIM-Project/CRIM-online`, CC-BY, .mei)."""
+    hdrs = _github_headers()
+    repo = "CRIM-Project/CRIM-online"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "master")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  crim_choral error: {exc}", flush=True)
+        return
+    emitted = 0
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        if not rel_path.lower().endswith(".mei"):
+            continue
+        origin_id = f"{repo}:{rel_path}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        yield IngestItem(
+            origin="CRIM_CHORAL",
+            origin_id=origin_id[:255],
+            title=_clean_stem_title(rel_path)[:255],
+            composer=None,
+            attr_type="ATRIBUIDA",
+            license="CC-BY-4.0",
+            public_domain=1,
+            source_url=html_url,
+            source_name="CRIM — Citations: The Renaissance Imitation Mass",
+            rep_type="mei",
+            resources=[
+                IngestResource(
+                    res_type="MEI",
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
+def iter_openscore_lieder(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera obras vocales y lieder de `OpenScore/Lieder` (CC0, .mscx/.mxl)."""
+    hdrs = _github_headers()
+    repo = "OpenScore/Lieder"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "main")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  openscore_lieder error: {exc}", flush=True)
+        return
+    emitted = 0
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        low = rel_path.lower()
+        if not (low.endswith(".mscx") or low.endswith(".mxl") or low.endswith(".musicxml")):
+            continue
+        parts = rel_path.split("/")
+        # OpenScore/Lieder/scores/<Composer>/<Collection>/<Piece>/<file>
+        composer = None
+        if len(parts) >= 3 and parts[0] == "scores":
+            composer = _clean_bne_person(parts[1].replace("_", " "))
+        res_type = "MXL" if low.endswith(".mxl") else ("MusicXML" if low.endswith(".musicxml") else "MSCZ")
+        origin_id = f"{repo}:{rel_path}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        title_src = parts[-2] if len(parts) >= 2 and Path(rel_path).stem.lower().startswith("lc") else rel_path
+        yield IngestItem(
+            origin="OPENSCORE",
+            origin_id=origin_id[:255],
+            title=_clean_stem_title(title_src)[:255],
+            composer=composer[:255] if composer else None,
+            attr_type="ATRIBUIDA" if composer else "ANONIMA",
+            license="CC0-1.0",
+            public_domain=1,
+            source_url=html_url,
+            source_name="OpenScore Lieder",
+            rep_type="score",
+            resources=[
+                IngestResource(
+                    res_type=res_type,
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
+def iter_mutopia_ly(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera partituras LilyPond (.ly) de `MutopiaProject/MutopiaProject` (dominio público)."""
+    hdrs = _github_headers()
+    repo = "MutopiaProject/MutopiaProject"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "master")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  mutopia_ly error: {exc}", flush=True)
+        return
+    emitted = 0
+    seen_dirs: set[str] = set()
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        if not rel_path.startswith("ftp/") or not rel_path.lower().endswith(".ly"):
+            continue
+        parts = rel_path.split("/")
+        # ftp/<Composer>/<Catalogue>/<Piece>/<file>.ly
+        if len(parts) < 4:
+            continue
+        work_dir = "/".join(parts[:4])
+        if work_dir in seen_dirs:
+            continue
+        seen_dirs.add(work_dir)
+        composer = _clean_bne_person(re.sub(r"([a-z])([A-Z])", r"\1 \2", parts[1]))
+        title = _clean_stem_title(parts[3])
+        catalogue = parts[2] if len(parts) > 2 else None
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        yield IngestItem(
+            origin="MUTOPIA_LY",
+            origin_id=work_dir[:255],
+            title=title[:255],
+            composer=composer[:255] if composer else None,
+            attr_type="ATRIBUIDA" if composer else "ANONIMA",
+            catalogue=catalogue[:64] if catalogue else None,
+            license="Public Domain (Mutopia)",
+            public_domain=1,
+            source_url=html_url,
+            source_name="Mutopia Project (LilyPond)",
+            rep_type="lilypond",
+            resources=[
+                IngestResource(
+                    res_type="LY",
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
         page += 1
         time.sleep(0.3)
 
@@ -614,6 +984,191 @@ def iter_jrp_choral(limit: int = 0, fetch_bytes: bool = False) -> Iterator[Inges
                 return
 
 
+def iter_crim_choral(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera misas y motetes corales renacentistas de CRIM (`CRIM-Project/CRIM-online`, CC-BY, .mei)."""
+    hdrs = _github_headers()
+    repo = "CRIM-Project/CRIM-online"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "master")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  crim_choral error: {exc}", flush=True)
+        return
+    emitted = 0
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        if not rel_path.lower().endswith(".mei"):
+            continue
+        origin_id = f"{repo}:{rel_path}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        yield IngestItem(
+            origin="CRIM_CHORAL",
+            origin_id=origin_id[:255],
+            title=_clean_stem_title(rel_path)[:255],
+            composer=None,
+            attr_type="ATRIBUIDA",
+            license="CC-BY-4.0",
+            public_domain=1,
+            source_url=html_url,
+            source_name="CRIM — Citations: The Renaissance Imitation Mass",
+            rep_type="mei",
+            resources=[
+                IngestResource(
+                    res_type="MEI",
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
+def iter_openscore_lieder(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera obras vocales y lieder de `OpenScore/Lieder` (CC0, .mscx/.mxl)."""
+    hdrs = _github_headers()
+    repo = "OpenScore/Lieder"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "main")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  openscore_lieder error: {exc}", flush=True)
+        return
+    emitted = 0
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        low = rel_path.lower()
+        if not (low.endswith(".mscx") or low.endswith(".mxl") or low.endswith(".musicxml")):
+            continue
+        parts = rel_path.split("/")
+        # OpenScore/Lieder/scores/<Composer>/<Collection>/<Piece>/<file>
+        composer = None
+        if len(parts) >= 3 and parts[0] == "scores":
+            composer = _clean_bne_person(parts[1].replace("_", " "))
+        res_type = "MXL" if low.endswith(".mxl") else ("MusicXML" if low.endswith(".musicxml") else "MSCZ")
+        origin_id = f"{repo}:{rel_path}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        title_src = parts[-2] if len(parts) >= 2 and Path(rel_path).stem.lower().startswith("lc") else rel_path
+        yield IngestItem(
+            origin="OPENSCORE",
+            origin_id=origin_id[:255],
+            title=_clean_stem_title(title_src)[:255],
+            composer=composer[:255] if composer else None,
+            attr_type="ATRIBUIDA" if composer else "ANONIMA",
+            license="CC0-1.0",
+            public_domain=1,
+            source_url=html_url,
+            source_name="OpenScore Lieder",
+            rep_type="score",
+            resources=[
+                IngestResource(
+                    res_type=res_type,
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
+def iter_mutopia_ly(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera partituras LilyPond (.ly) de `MutopiaProject/MutopiaProject` (dominio público)."""
+    hdrs = _github_headers()
+    repo = "MutopiaProject/MutopiaProject"
+    try:
+        meta = json.loads(_http_get_bytes(f"https://api.github.com/repos/{repo}", headers=hdrs).decode("utf-8"))
+        branch = str(meta.get("default_branch") or "master")
+        tree_doc = json.loads(
+            _http_get_bytes(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1", headers=hdrs).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  mutopia_ly error: {exc}", flush=True)
+        return
+    emitted = 0
+    seen_dirs: set[str] = set()
+    for node in tree_doc.get("tree") or []:
+        if not isinstance(node, dict) or node.get("type") != "blob":
+            continue
+        rel_path = str(node.get("path") or "")
+        if not rel_path.startswith("ftp/") or not rel_path.lower().endswith(".ly"):
+            continue
+        parts = rel_path.split("/")
+        # ftp/<Composer>/<Catalogue>/<Piece>/<file>.ly
+        if len(parts) < 4:
+            continue
+        work_dir = "/".join(parts[:4])
+        if work_dir in seen_dirs:
+            continue
+        seen_dirs.add(work_dir)
+        composer = _clean_bne_person(re.sub(r"([a-z])([A-Z])", r"\1 \2", parts[1]))
+        title = _clean_stem_title(parts[3])
+        catalogue = parts[2] if len(parts) > 2 else None
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{urllib.parse.quote(rel_path)}"
+        html_url = f"https://github.com/{repo}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+        content: bytes | None = None
+        if fetch_bytes:
+            try:
+                content = _http_get_bytes(raw_url, timeout=30)
+            except Exception:  # noqa: BLE001
+                content = None
+        yield IngestItem(
+            origin="MUTOPIA_LY",
+            origin_id=work_dir[:255],
+            title=title[:255],
+            composer=composer[:255] if composer else None,
+            attr_type="ATRIBUIDA" if composer else "ANONIMA",
+            catalogue=catalogue[:64] if catalogue else None,
+            license="Public Domain (Mutopia)",
+            public_domain=1,
+            source_url=html_url,
+            source_name="Mutopia Project (LilyPond)",
+            rep_type="lilypond",
+            resources=[
+                IngestResource(
+                    res_type="LY",
+                    name=Path(rel_path).name[:255],
+                    url=raw_url,
+                    content_bytes=content,
+                    relative_path=rel_path[:255],
+                )
+            ],
+        )
+        emitted += 1
+        if limit > 0 and emitted >= limit:
+            return
+
+
 def _build_r2_backend(settings: Settings) -> CloudflareR2Backend | None:
     if not settings.r2_bucket or not settings.r2_endpoint:
         return None
@@ -844,6 +1399,15 @@ async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, li
             elif src == "jrp_choral":
                 items = iter_jrp_choral(limit=limit, fetch_bytes=(apply and upload_r2))
                 origin = "JRP_CHORAL"
+            elif src == "crim_choral":
+                items = iter_crim_choral(limit=limit, fetch_bytes=(apply and upload_r2))
+                origin = "CRIM_CHORAL"
+            elif src == "openscore_lieder":
+                items = iter_openscore_lieder(limit=limit, fetch_bytes=(apply and upload_r2))
+                origin = "OPENSCORE"
+            elif src == "mutopia_ly":
+                items = iter_mutopia_ly(limit=limit, fetch_bytes=(apply and upload_r2))
+                origin = "MUTOPIA_LY"
             else:
                 raise ValueError(f"Fuente desconocida: {src}")
             stats = await _ingest_items(db, items, origin=origin, apply=apply, upload_r2=upload_r2, r2=r2)
@@ -859,7 +1423,7 @@ async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, li
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--source", choices=["thesession", "humdrum", "archive_org", "bne_bdh", "bne_cat", "mdc_cat", "jrp_choral", "all"], required=True)
+    ap.add_argument("--source", choices=["thesession", "humdrum", "archive_org", "bne_bdh", "bne_cat", "mdc_cat", "jrp_choral", "crim_choral", "openscore_lieder", "mutopia_ly", "all"], required=True)
     ap.add_argument("--file", default=None, help="ruta al ZIP local (para bne_bdh / bne_cat)")
     ap.add_argument("--db", default=None, help="override nombre BD (por defecto Settings().db_name)")
     ap.add_argument("--apply", action="store_true", help="escribe en BD (por defecto dry-run)")
