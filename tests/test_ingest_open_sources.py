@@ -6,11 +6,18 @@ import json
 from unittest.mock import patch
 
 from scripts.ingest_open_sources import (
+    _clean_bne_person,
     _format_thesession_abc,
     iter_archive_org,
     iter_humdrum,
     iter_thesession,
 )
+
+
+def test_clean_bne_person() -> None:
+    assert _clean_bne_person("Vives, Amadeo, ( 1871-1932)( compositor) /**/ Lizárraga Martínez, Francisco") == "Amadeo Vives"
+    assert _clean_bne_person("Manjón, Antonio J., ( 1866-1919)( compositor)") == "Antonio J. Manjón"
+    assert _clean_bne_person("") is None
 
 
 def test_iter_thesession_dedup_and_abc() -> None:

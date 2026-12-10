@@ -31,15 +31,19 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+import csv
+import io
 
 from domain.services.composer_names import normalize_composer_name
 from infrastructure.config import Settings
@@ -314,6 +318,128 @@ def iter_archive_org(limit: int = 0) -> Iterator[IngestItem]:
         time.sleep(0.3)
 
 
+def _clean_bne_person(raw: str) -> str | None:
+    """'Vives, Amadeo, ( 1871-1932)( compositor) /**/ ...' -> 'Amadeo Vives'."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    first = re.split(r"\s*(?:/\*\*/|//|\*\*)\s*", text, maxsplit=1)[0].strip()
+    first = re.sub(r"\([^)]*\)", "", first)
+    first = re.sub(r"\b\d{4}\s*-\s*(?:\d{4})?\b", "", first)
+    first = first.strip(" ,.;:/")
+    if not first:
+        return None
+    if "," in first:
+        last, _, given = first.partition(",")
+        given = given.strip(" ,.;:/")
+        last = last.strip(" ,.;:/")
+        if given and last:
+            return f"{given} {last}"
+    return first
+
+
+def _clean_bne_title(raw: str) -> str:
+    return " ".join((raw or "").split()).strip(" :;/")
+
+
+def _first_bne_url(raw: str) -> str | None:
+    for part in re.split(r"\s*(?:\*\*|/\*\*/|//|\s+)\s*", raw or ""):
+        u = part.strip()
+        if u.startswith(("http://", "https://")):
+            return u.replace("http://bdh-rd.bne.es/", "https://bdh-rd.bne.es/")
+    return None
+
+
+def iter_bne_bdh(zip_path: str, limit: int = 0) -> Iterator[IngestItem]:
+    """Itera partituras digitalizadas de BNE Digital (`musica_csv-utf8.zip`, CC-BY 4.0)."""
+    emitted = 0
+    seen: set[str] = set()
+    with zipfile.ZipFile(zip_path) as zf:
+        csv_names = sorted(n for n in zf.namelist() if n.lower().endswith(".csv"))
+        for name in csv_names:
+            raw = zf.read(name).decode("utf-8-sig", errors="replace")
+            reader = csv.DictReader(io.StringIO(raw), delimiter=";")
+            for row in reader:
+                bne_id = str(row.get("idBNE") or "").strip()
+                title = _clean_bne_title(str(row.get("Título uniforme") or row.get("Título") or ""))
+                if not bne_id or not title or bne_id in seen:
+                    continue
+                seen.add(bne_id)
+                composer = _clean_bne_person(str(row.get("Autor Personas") or ""))
+                viewer_url = _first_bne_url(str(row.get("version_digital") or "")) or f"https://datos.bne.es/edicion/{urllib.parse.quote(bne_id)}.html"
+                yield IngestItem(
+                    origin="BNE_BDH",
+                    origin_id=bne_id[:255],
+                    title=title[:255],
+                    composer=composer[:255] if composer else None,
+                    attr_type="ATRIBUIDA" if composer else "ANONIMA",
+                    license="CC-BY-4.0 (BNE)",
+                    public_domain=1,
+                    source_url=viewer_url[:500],
+                    source_name="Biblioteca Nacional de España (BDH)",
+                    rep_type="bdh",
+                    resources=[
+                        IngestResource(
+                            res_type="PDF",
+                            name=f"BNE-BDH-{bne_id}.pdf"[:255],
+                            url=viewer_url[:500],
+                        )
+                    ],
+                )
+                emitted += 1
+                if limit > 0 and emitted >= limit:
+                    return
+
+
+def iter_bne_cat(zip_path: str, limit: int = 0) -> Iterator[IngestItem]:
+    """Itera el catálogo bibliográfico de partituras de la BNE (`musicaescrita-UTF8.zip`, CC-BY 4.0)."""
+    emitted = 0
+    seen: set[str] = set()
+    with zipfile.ZipFile(zip_path) as zf:
+        csv_names = sorted(n for n in zf.namelist() if n.lower().endswith(".csv"))
+        for name in csv_names:
+            with zf.open(name) as fh:
+                reader = csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8-sig", errors="replace"), delimiter=";")
+                for row in reader:
+                    rec_id = str(row.get("id_symphony") or row.get("id") or "").strip()
+                    title = _clean_bne_title(str(row.get("titulo_normalizado") or row.get("titulo") or ""))
+                    if not rec_id or not title or rec_id in seen:
+                        continue
+                    seen.add(rec_id)
+                    composer = _clean_bne_person(str(row.get("autores") or ""))
+                    direct_url = _first_bne_url(str(row.get("url") or ""))
+                    id_sym = str(row.get("id_symphony") or "").strip()
+                    alma_id = str(row.get("id") or "").strip()
+                    if direct_url:
+                        source_url = direct_url
+                    elif id_sym:
+                        source_url = f"https://datos.bne.es/edicion/{urllib.parse.quote(id_sym)}.html"
+                    else:
+                        source_url = f"https://catalogo.bne.es/permalink/34BNE_INST/f0imjg/alma{urllib.parse.quote(alma_id)}"
+                    yield IngestItem(
+                        origin="BNE",
+                        origin_id=rec_id[:255],
+                        title=title[:255],
+                        composer=composer[:255] if composer else None,
+                        attr_type="ATRIBUIDA" if composer else "ANONIMA",
+                        license="CC-BY-4.0 (BNE)",
+                        public_domain=1,
+                        source_url=source_url[:500],
+                        source_name="Biblioteca Nacional de España",
+                        rep_type="catalog",
+                        resources=[
+                            IngestResource(
+                                res_type="HTML",
+                                name=f"BNE-{rec_id}"[:255],
+                                url=source_url[:500],
+                            )
+                        ],
+                    )
+                    emitted += 1
+                    if limit > 0 and emitted >= limit:
+                        return
+
+
 def _build_r2_backend(settings: Settings) -> CloudflareR2Backend | None:
     if not settings.r2_bucket or not settings.r2_endpoint:
         return None
@@ -511,7 +637,7 @@ async def _ingest_items(
     return stats
 
 
-async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, limit: int) -> None:
+async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, limit: int, file_path: str | None = None) -> None:
     settings = Settings()  # type: ignore[call-arg]
     if db_name:
         settings = settings.model_copy(update={"db_name": db_name})
@@ -534,6 +660,16 @@ async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, li
             elif src == "archive_org":
                 items = iter_archive_org(limit=limit)
                 origin = "ARCHIVE_ORG"
+            elif src == "bne_bdh":
+                if not file_path:
+                    raise ValueError("--file es obligatorio para --source bne_bdh")
+                items = iter_bne_bdh(file_path, limit=limit)
+                origin = "BNE_BDH"
+            elif src == "bne_cat":
+                if not file_path:
+                    raise ValueError("--file es obligatorio para --source bne_cat")
+                items = iter_bne_cat(file_path, limit=limit)
+                origin = "BNE"
             else:
                 raise ValueError(f"Fuente desconocida: {src}")
             stats = await _ingest_items(db, items, origin=origin, apply=apply, upload_r2=upload_r2, r2=r2)
@@ -549,13 +685,14 @@ async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, li
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--source", choices=["thesession", "humdrum", "archive_org", "all"], required=True)
+    ap.add_argument("--source", choices=["thesession", "humdrum", "archive_org", "bne_bdh", "bne_cat", "all"], required=True)
+    ap.add_argument("--file", default=None, help="ruta al ZIP local (para bne_bdh / bne_cat)")
     ap.add_argument("--db", default=None, help="override nombre BD (por defecto Settings().db_name)")
     ap.add_argument("--apply", action="store_true", help="escribe en BD (por defecto dry-run)")
     ap.add_argument("--upload-r2", action="store_true", help="sube los ficheros propios a Cloudflare R2")
     ap.add_argument("--limit", type=int, default=0, help="máximo de obras por fuente (0 = todas)")
     args = ap.parse_args()
-    asyncio.run(run(args.source, args.db, args.apply, args.upload_r2, args.limit))
+    asyncio.run(run(args.source, args.db, args.apply, args.upload_r2, args.limit, args.file))
 
 
 if __name__ == "__main__":
