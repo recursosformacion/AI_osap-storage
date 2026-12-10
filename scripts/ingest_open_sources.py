@@ -36,6 +36,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
 from collections.abc import Iterator
@@ -440,6 +441,179 @@ def iter_bne_cat(zip_path: str, limit: int = 0) -> Iterator[IngestItem]:
                         return
 
 
+_MDC_OAI_URL = "https://mdc.csuc.cat/oai/oai.php"
+_MDC_CATALAN_SETS: tuple[tuple[str, str], ...] = (
+    ("partiturBC", "Partitures (Biblioteca de Catalunya)"),
+    ("erato", "Erato Partitura Digital (Societat Coral Erato)"),
+    ("p21058coll2", "Fons de la Germanor d'Orfeons de Catalunya (Orfeó Català)"),
+    ("fonsClaveOC", "Fons Josep Anselm Clavé (Orfeó Català)"),
+    ("MilletOC", "Fons Lluís Millet (Orfeó Català)"),
+    ("musicatedra", "Fons musical de la Catedral de Barcelona"),
+    ("egranados", "Fons Enric Granados (Biblioteca de Catalunya)"),
+    ("felippedrell", "Fons Felip Pedrell (Biblioteca de Catalunya)"),
+    ("taradellpart", "Partitures de sardanes de la Cobla Genisenca"),
+)
+
+
+def iter_mdc_cat(limit: int = 0) -> Iterator[IngestItem]:
+    """Itera partituras catalanas y corales de Memòria Digital de Catalunya vía OAI-PMH."""
+    ns = {"oai": "http://www.openarchives.org/OAI/2.0/", "dc": "http://purl.org/dc/elements/1.1/"}
+    emitted = 0
+    seen: set[str] = set()
+    for set_spec, set_label in _MDC_CATALAN_SETS:
+        token: str | None = None
+        while True:
+            if token:
+                url = f"{_MDC_OAI_URL}?verb=ListRecords&resumptionToken={urllib.parse.quote(token)}"
+            else:
+                url = f"{_MDC_OAI_URL}?verb=ListRecords&metadataPrefix=oai_dc&set={urllib.parse.quote(set_spec)}"
+            try:
+                raw = _http_get_bytes(url, timeout=45).decode("utf-8", errors="replace")
+                root = ET.fromstring(raw)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  mdc_cat error set={set_spec}: {exc}", flush=True)
+                break
+            for rec in root.findall(".//oai:record", ns):
+                header = rec.find("oai:header", ns)
+                if header is None or header.get("status") == "deleted":
+                    continue
+                oai_id = (header.findtext("oai:identifier", "", ns) or "").strip()
+                if not oai_id or oai_id in seen:
+                    continue
+                seen.add(oai_id)
+                title = _clean_bne_title(rec.findtext(".//dc:title", "", ns) or "")
+                if not title:
+                    continue
+                composer = _clean_bne_person(rec.findtext(".//dc:creator", "", ns) or "")
+                rights = (rec.findtext(".//dc:rights", "", ns) or "Public Domain / MDC").strip()
+                identifiers = [e.text.strip() for e in rec.findall(".//dc:identifier", ns) if e.text and e.text.strip()]
+                source_url = next((u.replace("http://mdc.csuc.cat/", "https://mdc.csuc.cat/") for u in identifiers if u.startswith(("http://", "https://"))), None)
+                yield IngestItem(
+                    origin="MDC_CAT",
+                    origin_id=oai_id[:255],
+                    title=title[:255],
+                    composer=composer[:255] if composer else None,
+                    attr_type="ATRIBUIDA" if composer else "ANONIMA",
+                    license=rights[:255],
+                    public_domain=1 if ("publicdomain" in rights.lower() or "cc0" in rights.lower()) else 0,
+                    source_url=source_url[:500] if source_url else None,
+                    source_name=f"MDC — {set_label}"[:255],
+                    rep_type="mdc",
+                    resources=[
+                        IngestResource(
+                            res_type="PDF",
+                            name=f"MDC-{set_spec}-{oai_id.rsplit('/', 1)[-1]}.pdf"[:255],
+                            url=source_url[:500] if source_url else None,
+                        )
+                    ],
+                )
+                emitted += 1
+                if limit > 0 and emitted >= limit:
+                    return
+            rt_el = root.find(".//oai:resumptionToken", ns)
+            token = (rt_el.text or "").strip() if rt_el is not None else ""
+            if not token:
+                break
+            time.sleep(0.25)
+
+
+_JRP_COMPOSERS: dict[str, str] = {
+    "Jos": "Josquin des Prez",
+    "Ock": "Johannes Ockeghem",
+    "Obr": "Jacob Obrecht",
+    "Rue": "Pierre de la Rue",
+    "Mou": "Jean Mouton",
+    "Bru": "Antoine Brumel",
+    "Bus": "Antoine Busnoys",
+    "Com": "Loyset Compère",
+    "Duf": "Guillaume Du Fay",
+    "Isa": "Heinrich Isaac",
+    "Mar": "Johannes Martini",
+    "Agr": "Alexander Agricola",
+    "Gas": "Gaspar van Weerbeke",
+    "Tin": "Johannes Tinctoris",
+    "Fei": "Antoine de Févin",
+    "Reg": "Johannes Regis",
+    "Pip": "Matthaeus Pipelare",
+    "Oke": "Johannes Ockeghem",
+}
+
+
+def iter_jrp_choral(limit: int = 0, fetch_bytes: bool = False) -> Iterator[IngestItem]:
+    """Itera polifonía vocal/coral renacentista del Josquin Research Project (Stanford, CC0)."""
+    hdrs = _github_headers()
+    emitted = 0
+    try:
+        repos = json.loads(
+            _http_get_bytes(
+                "https://api.github.com/orgs/josquin-research-project/repos?per_page=100",
+                headers=hdrs,
+            ).decode("utf-8")
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  jrp_choral error listing org: {exc}", flush=True)
+        return
+
+    for repo_obj in repos:
+        if not isinstance(repo_obj, dict):
+            continue
+        short_name = str(repo_obj.get("name") or "")
+        if short_name not in _JRP_COMPOSERS:
+            continue
+        full_name = str(repo_obj.get("full_name") or f"josquin-research-project/{short_name}")
+        branch = str(repo_obj.get("default_branch") or "master")
+        composer = _JRP_COMPOSERS[short_name]
+        try:
+            tree_doc = json.loads(
+                _http_get_bytes(
+                    f"https://api.github.com/repos/{full_name}/git/trees/{branch}?recursive=1",
+                    headers=hdrs,
+                ).decode("utf-8")
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"  jrp_choral skip {full_name}: {exc}", flush=True)
+            continue
+        for node in tree_doc.get("tree") or []:
+            if not isinstance(node, dict) or node.get("type") != "blob":
+                continue
+            rel_path = str(node.get("path") or "")
+            if not rel_path.lower().endswith(".krn"):
+                continue
+            origin_id = f"{full_name}:{rel_path}"
+            raw_url = f"https://raw.githubusercontent.com/{full_name}/{branch}/{urllib.parse.quote(rel_path)}"
+            html_url = f"https://github.com/{full_name}/blob/{branch}/{urllib.parse.quote(rel_path)}"
+            content: bytes | None = None
+            if fetch_bytes:
+                try:
+                    content = _http_get_bytes(raw_url, timeout=30)
+                except Exception:  # noqa: BLE001
+                    content = None
+            yield IngestItem(
+                origin="JRP_CHORAL",
+                origin_id=origin_id[:255],
+                title=_clean_stem_title(rel_path)[:255],
+                composer=composer,
+                attr_type="ATRIBUIDA",
+                license="CC0-1.0",
+                public_domain=1,
+                source_url=html_url,
+                source_name="Josquin Research Project (Stanford)",
+                rep_type="kern",
+                resources=[
+                    IngestResource(
+                        res_type="KRN",
+                        name=Path(rel_path).name[:255],
+                        url=raw_url,
+                        content_bytes=content,
+                        relative_path=rel_path[:255],
+                    )
+                ],
+            )
+            emitted += 1
+            if limit > 0 and emitted >= limit:
+                return
+
+
 def _build_r2_backend(settings: Settings) -> CloudflareR2Backend | None:
     if not settings.r2_bucket or not settings.r2_endpoint:
         return None
@@ -670,6 +844,12 @@ async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, li
                     raise ValueError("--file es obligatorio para --source bne_cat")
                 items = iter_bne_cat(file_path, limit=limit)
                 origin = "BNE"
+            elif src == "mdc_cat":
+                items = iter_mdc_cat(limit=limit)
+                origin = "MDC_CAT"
+            elif src == "jrp_choral":
+                items = iter_jrp_choral(limit=limit, fetch_bytes=(apply and upload_r2))
+                origin = "JRP_CHORAL"
             else:
                 raise ValueError(f"Fuente desconocida: {src}")
             stats = await _ingest_items(db, items, origin=origin, apply=apply, upload_r2=upload_r2, r2=r2)
@@ -685,7 +865,7 @@ async def run(source: str, db_name: str | None, apply: bool, upload_r2: bool, li
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--source", choices=["thesession", "humdrum", "archive_org", "bne_bdh", "bne_cat", "all"], required=True)
+    ap.add_argument("--source", choices=["thesession", "humdrum", "archive_org", "bne_bdh", "bne_cat", "mdc_cat", "jrp_choral", "all"], required=True)
     ap.add_argument("--file", default=None, help="ruta al ZIP local (para bne_bdh / bne_cat)")
     ap.add_argument("--db", default=None, help="override nombre BD (por defecto Settings().db_name)")
     ap.add_argument("--apply", action="store_true", help="escribe en BD (por defecto dry-run)")
