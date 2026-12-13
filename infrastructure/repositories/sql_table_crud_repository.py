@@ -15,6 +15,7 @@ TABLES: dict[str, str] = {
     "catalog": "id",
     "category": "id",
     "categoryrol": "id",
+    "curated_collections": "id",
     "download_jobs": "id",
     "enrichment_applied": "id",
     "enrichment_candidates": "id",
