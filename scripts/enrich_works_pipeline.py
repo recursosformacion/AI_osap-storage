@@ -442,6 +442,20 @@ def main() -> int:
         _log("error: entorno de producción detectado; usa --allow-prod")
         return 2
 
+    # 0. Paso de limpieza determinista de títulos (MARC21, autor pegado, subtítulo, tonalidad)
+    clean_titles_script = SCRIPTS / "clean_works_titles.py"
+    if clean_titles_script.exists():
+        clean_cmd = [sys.executable, str(clean_titles_script)]
+        if do_apply:
+            clean_cmd.append("--apply")
+            if args.allow_prod:
+                clean_cmd.append("--allow-prod")
+        else:
+            clean_cmd.append("--dry-run")
+        clean_res = subprocess.run(clean_cmd, cwd=ROOT, text=True)
+        if clean_res.returncode != 0:
+            _log(f"warn: clean_works_titles.py devolvió {clean_res.returncode}")
+
     # 1. Paso de épocas
     epoch_cmd = [sys.executable, str(SCRIPTS / "backfill_works_epoch.py"), "--config", args.config]
     if do_apply:

@@ -289,6 +289,20 @@ def main() -> int:
         _log("error: entorno de producción detectado; usa --allow-prod")
         return 2
 
+    # 0. Paso de limpieza determinista de nombres y promoción de ocultos verificados
+    clean_persons_script = ROOT / "scripts" / "clean_persons_names.py"
+    if clean_persons_script.exists():
+        clean_cmd = [sys.executable, str(clean_persons_script)]
+        if do_apply:
+            clean_cmd.append("--apply")
+            if args.allow_prod:
+                clean_cmd.append("--allow-prod")
+        else:
+            clean_cmd.append("--dry-run")
+        clean_res = subprocess.run(clean_cmd, cwd=ROOT, text=True)
+        if clean_res.returncode != 0:
+            _log(f"warn: clean_persons_names.py devolvió {clean_res.returncode}")
+
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))["db"]
     conn = pymysql.connect(
         host=cfg["host"],
