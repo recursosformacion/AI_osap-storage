@@ -235,23 +235,84 @@ class SqlPersonRepository(ComposerRepository):
         self._db = db
 
     async def create(self, composer: Composer) -> Composer:
+        import re as _re
+
         from application.services.auto_enrichment import schedule_person_enrichment
         from domain.services.catalog_normalizer import normalize_person_fields
+        from domain.services.composer_names import normalize_composer_name
 
-        if not composer.id:
-            composer.id = str(uuid4())
+        explicit_id = bool(composer.id)
         norm = normalize_person_fields(composer.name)
         composer.name = norm.name
+        norm_key = normalize_composer_name(composer.name)
+        birth_year = norm.birth_year
+        death_year = norm.death_year
+        visible = 1 if composer.visible else 0
+        rism_id: str | None = None
+
         async with self._db.connection() as conn, conn.cursor() as cur:
+            # Fase 1 local (< 5 ms): evitar duplicados contra persons / persons_aliases
+            if not explicit_id and norm_key:
+                await cur.execute(
+                    f"SELECT {_COMPOSER_COLS} FROM persons "
+                    "WHERE persons_name = %s AND persons_merged_into IS NULL "
+                    "ORDER BY persons_visible DESC LIMIT 1",
+                    (composer.name,),
+                )
+                hit = await cur.fetchone()
+                if hit is None:
+                    await cur.execute(
+                        f"SELECT {_COMPOSER_COLS} FROM persons p "
+                        "JOIN persons_aliases pa ON pa.person_id = p.persons_id "
+                        "WHERE pa.person_aliases_normalized_alias = %s "
+                        "  AND p.persons_merged_into IS NULL "
+                        "ORDER BY p.persons_visible DESC LIMIT 1",
+                        (norm_key,),
+                    )
+                    hit = await cur.fetchone()
+                if hit is not None:
+                    return _row_to_composer(hit)
+
+                # Cruce rápido con autoridad RISM local: si existe, heredar fechas y marcar visible
+                await cur.execute(
+                    "SELECT rp.rism_person_id, rp.rism_dates "
+                    "FROM rism_person_names rpn "
+                    "JOIN rism_persons rp ON rp.rism_person_id = rpn.rism_person_id "
+                    "WHERE rpn.rism_person_names_normalized = %s "
+                    "ORDER BY rp.rism_is_composer DESC LIMIT 1",
+                    (norm_key,),
+                )
+                rism_row = await cur.fetchone()
+                if rism_row:
+                    rism_id = str(rism_row.get("rism_person_id") or "") or None
+                    dates_raw = str(rism_row.get("rism_dates") or "")
+                    years = _re.findall(r"\b(1[0-9]{3}|20[0-2][0-9])\b", dates_raw)
+                    if not birth_year and len(years) >= 1:
+                        birth_year = years[0]
+                    if not death_year and len(years) >= 2:
+                        death_year = years[1]
+                    visible = 1
+
+            if not composer.id:
+                composer.id = str(uuid4())
+            composer.visible = bool(visible)
             await cur.execute(
                 "INSERT INTO persons (persons_id, persons_name, persons_status, "
                 "persons_merged_into, persons_source_system, persons_visible, "
                 "persons_birth_year, persons_death_year) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 (composer.id, composer.name, composer.status, composer.merged_into,
-                 composer.source_system or "app", 1 if composer.visible else 0,
-                 norm.birth_year, norm.death_year),
+                 composer.source_system or "app", visible,
+                 birth_year, death_year),
             )
+            if rism_id:
+                await cur.execute(
+                    "INSERT IGNORE INTO persons_identity "
+                    "(persons_id, identity_name, identity_name_norm, identity_type, "
+                    "identity_value, identity_source, identity_confidence) "
+                    "VALUES (%s, %s, %s, 'rism', %s, 'local_rism', 0.95)",
+                    (composer.id, composer.name[:255], norm_key[:128], rism_id),
+                )
         schedule_person_enrichment(self._db, composer.id, composer.name)
         return composer
 
