@@ -235,17 +235,25 @@ class SqlPersonRepository(ComposerRepository):
         self._db = db
 
     async def create(self, composer: Composer) -> Composer:
+        from application.services.auto_enrichment import schedule_person_enrichment
+        from domain.services.catalog_normalizer import normalize_person_fields
+
         if not composer.id:
             composer.id = str(uuid4())
+        norm = normalize_person_fields(composer.name)
+        composer.name = norm.name
         async with self._db.connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO persons (persons_id, persons_name, persons_status, "
-                "persons_merged_into, persons_source_system, persons_visible) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
+                "persons_merged_into, persons_source_system, persons_visible, "
+                "persons_birth_year, persons_death_year) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 (composer.id, composer.name, composer.status, composer.merged_into,
-                 composer.source_system or "app", 1 if composer.visible else 0),
+                 composer.source_system or "app", 1 if composer.visible else 0,
+                 norm.birth_year, norm.death_year),
             )
-            return composer
+        schedule_person_enrichment(self._db, composer.id, composer.name)
+        return composer
 
     async def ensure_unknown_composer(self) -> Composer:
         from domain.entities.composer import UNKNOWN_COMPOSER, UNKNOWN_COMPOSER_ID

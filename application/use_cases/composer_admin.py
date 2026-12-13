@@ -270,8 +270,9 @@ class CreateComposer:
 
     async def execute(self, name: str) -> ComposerSummary:
         from domain.entities.composer import Composer
+        from domain.services.catalog_normalizer import normalize_person_fields
 
-        name = (name or "").strip()
+        name = normalize_person_fields(name).name
         if not name:
             raise ValueError("name cannot be empty")
         existing = await self._composers.get_by_name(name)

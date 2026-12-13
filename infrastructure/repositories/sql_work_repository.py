@@ -143,7 +143,33 @@ class SqlWorkRepository(WorkRepository):
         self._db = db
 
     async def create(self, work: Work) -> Work:
+        from application.services.auto_enrichment import schedule_work_enrichment
+        from domain.services.catalog_normalizer import normalize_work_fields
+
+        composer_name: str | None = None
         async with self._db.connection() as conn, conn.cursor() as cur:
+            if work.person_id:
+                await cur.execute(
+                    "SELECT persons_name FROM persons WHERE persons_id = %s LIMIT 1",
+                    (work.person_id,),
+                )
+                prow = await cur.fetchone()
+                if prow:
+                    composer_name = prow.get("persons_name")
+
+            norm = normalize_work_fields(
+                work.title,
+                song_name=work.song_name,
+                subtitle=work.subtitle,
+                musical_key=work.musical_key,
+                composer_name=composer_name,
+                origin=work.origin,
+            )
+            work.title = norm.title
+            work.song_name = norm.song_name
+            work.subtitle = norm.subtitle
+            work.musical_key = norm.musical_key
+
             await cur.execute(
                 "INSERT INTO works (works_key, works_relative_path, works_attr_type, "
                 "works_attribution_note, works_title, works_song_name, works_subtitle, "
@@ -161,6 +187,12 @@ class SqlWorkRepository(WorkRepository):
                 ),
             )
             work.id = cur.lastrowid
+            if norm.instrumentation and work.id:
+                await cur.execute(
+                    "UPDATE works SET works_instrumentation = "
+                    "COALESCE(NULLIF(works_instrumentation, ''), %s) WHERE id = %s",
+                    (norm.instrumentation, work.id),
+                )
             if work.person_id:
                 await cur.execute(
                     "INSERT IGNORE INTO works_person_roles (works_person_roles_work_id, "
@@ -168,6 +200,8 @@ class SqlWorkRepository(WorkRepository):
                     "VALUES (%s, %s, %s)",
                     (work.id, work.person_id, ROLE_COMPOSER),
                 )
+            if work.id and (not work.description or not work.year):
+                schedule_work_enrichment(self._db, int(work.id), work.title, composer_name)
             return work
 
     async def update(self, work: Work) -> None:
