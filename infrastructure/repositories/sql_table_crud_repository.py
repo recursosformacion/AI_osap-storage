@@ -11,6 +11,7 @@ TABLES: dict[str, str] = {
     "archives": "id",
     "archive_entries": "id",
     "authority_sync_state": "source",
+    "canonical_rules": "id",
     "catalog": "id",
     "category": "id",
     "categoryrol": "id",
