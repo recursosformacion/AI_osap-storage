@@ -474,7 +474,23 @@ def main() -> int:
                         for pid in newly_checked:
                             fh.write(pid + "\n")
 
-        # Paso 3: fusión automática segura de compositores duplicados (con guard de años)
+        # Paso 3: separación de fichas compuestas (co-autores / roles pegados) y fusión de duplicados
+        split_script = ROOT / "scripts" / "split_compound_persons.py"
+        if split_script.exists():
+            cmd_split = [sys.executable, str(split_script)]
+            if do_apply:
+                cmd_split.append("--apply")
+                if _is_production_host():
+                    cmd_split.append("--allow-prod")
+            proc_split = subprocess.run(
+                cmd_split, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+            if proc_split.returncode != 0:
+                _log(
+                    f"warn: split_compound_persons rc={proc_split.returncode}: "
+                    f"{(proc_split.stderr or proc_split.stdout).strip()[:200]}"
+                )
+
         dups_merged = 0
         cleanup_script = ROOT / "scripts" / "cleanup_person_duplicates.py"
         if cleanup_script.exists():
