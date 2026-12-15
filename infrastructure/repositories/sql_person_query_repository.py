@@ -62,6 +62,8 @@ class SqlPersonQueryRepository:
         limit: int,
         offset: int,
         include_hidden: bool = False,
+        visible: str | None = None,
+        review: str | None = None,
         epoch_id: int | None = None,
         genre_id: int | None = None,
         instrument_id: int | None = None,
@@ -69,8 +71,16 @@ class SqlPersonQueryRepository:
         roles_sql = _roles_placeholder(role_ids)
         where: list[str] = ["p.persons_status = 'active'"]
         params: list[Any] = []
-        if not include_hidden:
+        if not include_hidden or visible == "visible":
             where.append("p.persons_visible = 1")
+        elif visible == "hidden":
+            where.append("p.persons_visible = 0")
+        if include_hidden and review:
+            if review in {"correct", "incorrect", "reviewed", "not_reviewed"}:
+                where.append("p.persons_review_status = %s")
+                params.append(review)
+            elif review.startswith("not_reviewed"):
+                where.append("p.persons_review_status = 'not_reviewed'")
         if q and q.strip():
             pattern = _like_pattern(q)
             where.append(

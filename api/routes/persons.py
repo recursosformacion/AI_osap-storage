@@ -35,6 +35,11 @@ def _register_person_routes(router: APIRouter, *, include_hidden: bool) -> None:
         instrument: int | None = Query(default=None, ge=1, description="id de instrumento"),
         limit: int = Query(50, ge=1, le=500),
         offset: int = Query(0, ge=0),
+        visible: str | None = Query(default=None, pattern=r"^(visible|hidden|all)$"),
+        review: str | None = Query(
+            default=None,
+            pattern=r"^(correct|incorrect|reviewed|not_reviewed|not_reviewed_[123])$",
+        ),
         uc: ListPersons = Depends(ListPersonsDep),
     ) -> PersonListRead:
         try:
@@ -44,6 +49,8 @@ def _register_person_routes(router: APIRouter, *, include_hidden: bool) -> None:
                 limit=limit,
                 offset=offset,
                 include_hidden=include_hidden,
+                visible=visible if include_hidden else None,
+                review=review if include_hidden else None,
                 epoch_id=epoch,
                 genre_id=genre,
                 instrument_id=instrument,
