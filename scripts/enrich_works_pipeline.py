@@ -346,8 +346,8 @@ def _enrich_works_wikidata(
             SELECT w.id,
                    COALESCE(NULLIF(TRIM(w.works_title), ''), w.works_song_name) AS title,
                    w.works_year, w.works_catalogue, w.works_description,
-                   p.persons_name AS composer_name,
-                   pi.identity_value AS composer_qid
+                   MIN(p.persons_name) AS composer_name,
+                   MIN(pi.identity_value) AS composer_qid
             FROM works w
             JOIN works_person_roles wpr
               ON wpr.works_person_roles_work_id = w.id AND wpr.works_person_roles_role_id = 1
@@ -361,10 +361,12 @@ def _enrich_works_wikidata(
                 OR w.works_year IS NULL OR TRIM(CAST(w.works_year AS CHAR)) = ''
                 OR w.works_catalogue IS NULL OR TRIM(w.works_catalogue) = ''
               )
-            ORDER BY w.id ASC
+            GROUP BY w.id, title, w.works_year, w.works_catalogue, w.works_description
+            ORDER BY (w.works_catalogue IS NOT NULL AND TRIM(w.works_catalogue) <> '') DESC,
+                     w.id ASC
             LIMIT %s
             """,
-            (limit + len(checked) + 200,),
+            (max(5000, limit + len(checked) + 1000),),
         )
         candidates = [r for r in cur.fetchall() if str(r["id"]) not in checked][:limit]
 
