@@ -152,9 +152,11 @@ class SqlPersonQueryRepository:
         where_sql = " AND ".join(where)
         all_params = [*taxonomy_params, *params]
         # Si hay candidato, ya está restringido al rol; no repetir el EXISTS.
+        # En mantenimiento con `review=incorrect` se omiten roles porque las fichas
+        # marcadas como incorrectas suelen no tener ya obras vinculadas.
         role_guard = (
             ""
-            if candidate
+            if candidate or (include_hidden and review == "incorrect")
             else " AND EXISTS (SELECT 1 FROM works_person_roles r "
             "WHERE r.works_person_roles_person_id = p.persons_id "
             f"AND {_ANY_ROLE.replace('__ROLES__', roles_sql)})"
