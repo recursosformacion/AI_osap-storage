@@ -27,6 +27,7 @@ EXEMPT_PATHS = {"/api/v1/health", "/metrics", "/api/v1/public/statistics", "/sta
 _ADMIN_ASSET_PREFIX = "/admin/assets/"
 _ADMIN_SHELL_PREFIX = "/admin"
 _ADMIN_SESSION_PATH = "/admin/session"
+_ADMIN_LOGOUT_PATH = "/admin/logout"
 _ADMIN_SESSION_COOKIE = "osap_storage_admin"
 
 
@@ -206,8 +207,9 @@ class ServiceAuthMiddleware(BaseHTTPMiddleware):
             or path.startswith("/api/admin/")
         ) and "token" in request.query_params:
             return JSONResponse(status_code=400, content={"detail": "no se admiten tokens en la URL"})
-        # El endpoint de handoff valida el token de servicio y establece la cookie.
-        if path == _ADMIN_SESSION_PATH and request.method == "POST":
+        # El endpoint de handoff valida el token de servicio y establece la cookie;
+        # /admin/logout la revoca desde app/storage aunque ya estuviera caducada.
+        if path in {_ADMIN_SESSION_PATH, _ADMIN_LOGOUT_PATH} and request.method == "POST":
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization", "")

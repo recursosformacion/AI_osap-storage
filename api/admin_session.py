@@ -52,7 +52,7 @@ class AdminSessionSigner:
         romper un despliegue sin la nueva configuración.
         """
         configured = str(getattr(settings, "auth_admin_session_secret", "") or "").strip()
-        ttl = int(getattr(settings, "auth_admin_session_ttl_seconds", 28800) or 28800)
+        ttl = int(getattr(settings, "auth_admin_session_ttl_seconds", 14400) or 14400)
         secret = configured or _load_or_create_key(_KEY_FILE)
         if not secret:
             logger.warning(

@@ -250,7 +250,7 @@ class Settings(BaseSettings):
     # del admin a la caducidad del token de servicio. Si `admin_session_secret` está
     # vacío se genera/persiste una clave local en `var/admin_session.key`.
     auth_admin_session_secret: str = ""
-    auth_admin_session_ttl_seconds: int = 28800
+    auth_admin_session_ttl_seconds: int = 14400
 
     # osap-api (especialista en resolución de entidades externas). Storage llama a su
     # POST /api/v1/composers/resolve y procesa la respuesta.

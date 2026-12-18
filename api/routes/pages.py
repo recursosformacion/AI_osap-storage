@@ -178,12 +178,41 @@ async def create_admin_session(request: Request, settings: Settings = Depends(ge
             return JSONResponse(status_code=401, content={"detail": "token expirado"})
         cookie_value = token
     response = RedirectResponse(url=next_path, status_code=303)
+    # Cookie de sesión de navegador (sin Max-Age): al cerrar el navegador se borra
+    # automáticamente; la caducidad máxima (4h por defecto) la impone el `exp` del JWT.
     response.set_cookie(
-        key=_ADMIN_SESSION_COOKIE, value=cookie_value, max_age=max_age, path="/",
+        key=_ADMIN_SESSION_COOKIE, value=cookie_value, path="/",
         httponly=True, secure=True, samesite="lax"
     )
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.post("/admin/logout", include_in_schema=False)
+async def logout_admin_session(request: Request, settings: Settings = Depends(get_settings)):
+    """Borra la cookie de sesión administrativa (invocable desde osap-app o storage)."""
+    allowed_origins = {
+        item.strip().rstrip("/") for item in settings.admin_handoff_origins.split(",") if item.strip()
+    }
+    same_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+    allowed_origins.add(same_origin)
+    origin = request.headers.get("origin", "").rstrip("/")
+    if origin and origin not in allowed_origins:
+        return JSONResponse(status_code=403, content={"detail": "origen no permitido"})
+    response = JSONResponse(status_code=200, content={"ok": True})
+    response.delete_cookie(
+        key=_ADMIN_SESSION_COOKIE,
+        path="/",
+        httponly=True,
+        secure=True,
+        samesite="lax",
+    )
+    if origin:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Vary"] = "Origin"
+    response.headers["Cache-Control"] = "no-store"
     return response
 @router.get(
     "/admin",
