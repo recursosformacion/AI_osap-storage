@@ -499,9 +499,14 @@ class SqlPersonRepository(ComposerRepository):
             where.append("c.persons_visible = 0")
         # 'all' → sin filtro de visibilidad
         if review and (review := review.strip()):
-            # "revisados" = correctos o incorrectos (correct + incorrect).
             if review == "reviewed":
-                where.append("c.persons_review_status IN ('correct', 'incorrect')")
+                where.append("c.persons_review_status IN ('reviewed', 'correct', 'incorrect')")
+            elif review == "correct":
+                where.append("c.persons_review_status IN ('reviewed', 'correct')")
+            elif review == "not_reviewed":
+                where.append(
+                    "c.persons_review_status IN ('not_reviewed', 'not_reviewed_1', 'not_reviewed_2', 'not_reviewed_3')"
+                )
             else:
                 where.append("c.persons_review_status = %s")
                 params.append(review)
@@ -573,7 +578,13 @@ class SqlPersonRepository(ComposerRepository):
             where.append("c.persons_visible = 0")
         if review and (review := review.strip()):
             if review == "reviewed":
-                where.append("c.persons_review_status IN ('correct', 'incorrect')")
+                where.append("c.persons_review_status IN ('reviewed', 'correct', 'incorrect')")
+            elif review == "correct":
+                where.append("c.persons_review_status IN ('reviewed', 'correct')")
+            elif review == "not_reviewed":
+                where.append(
+                    "c.persons_review_status IN ('not_reviewed', 'not_reviewed_1', 'not_reviewed_2', 'not_reviewed_3')"
+                )
             else:
                 where.append("c.persons_review_status = %s")
                 params.append(review)
