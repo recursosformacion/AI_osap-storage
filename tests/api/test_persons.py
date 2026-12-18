@@ -31,6 +31,8 @@ class _FakePersonQueries:
         limit,
         offset,
         include_hidden=False,
+        visible=None,
+        review=None,
         epoch_id=None,
         genre_id=None,
         instrument_id=None,

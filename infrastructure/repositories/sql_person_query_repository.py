@@ -76,11 +76,18 @@ class SqlPersonQueryRepository:
         elif visible == "hidden":
             where.append("p.persons_visible = 0")
         if include_hidden and review:
-            if review in {"correct", "incorrect", "reviewed", "not_reviewed"}:
+            if review == "reviewed":
+                where.append("p.persons_review_status IN ('reviewed', 'correct', 'incorrect')")
+            elif review == "correct":
+                where.append("p.persons_review_status IN ('reviewed', 'correct')")
+            elif review == "not_reviewed":
+                where.append(
+                    "p.persons_review_status IN "
+                    "('not_reviewed', 'not_reviewed_1', 'not_reviewed_2', 'not_reviewed_3')"
+                )
+            elif review in {"incorrect", "not_reviewed_1", "not_reviewed_2", "not_reviewed_3"}:
                 where.append("p.persons_review_status = %s")
                 params.append(review)
-            elif review.startswith("not_reviewed"):
-                where.append("p.persons_review_status = 'not_reviewed'")
         if q and q.strip():
             pattern = _like_pattern(q)
             where.append(
