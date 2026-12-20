@@ -372,6 +372,7 @@ def main() -> int:
                     """
                     SELECT p.persons_id, p.persons_name, p.persons_birth_year, p.persons_death_year,
                            p.persons_nationality, p.persons_image_url, p.persons_biography_summary,
+                           p.persons_review_status,
                            COALESCE(wc.wcount, 0) AS wcount
                     FROM persons p
                     LEFT JOIN (
@@ -381,6 +382,7 @@ def main() -> int:
                       GROUP BY works_person_roles_person_id
                     ) wc ON wc.pid = p.persons_id
                     WHERE p.persons_visible = 1
+                      AND p.persons_status = 'active'
                       AND (
                         p.persons_nationality IS NULL OR TRIM(p.persons_nationality) = ''
                         OR p.persons_image_url IS NULL OR TRIM(p.persons_image_url) = ''
@@ -446,6 +448,9 @@ def main() -> int:
                                     sets.append("persons_biography_summary = %s")
                                     vals.append(bio)
                                     wd_bio += 1
+                            if info.get("qid") and str(row.get("persons_review_status") or "").startswith("not_reviewed"):
+                                sets.append("persons_review_status = 'reviewed'")
+                                sets.append("persons_reviewed_at = COALESCE(persons_reviewed_at, NOW(6))")
                             if do_apply and sets:
                                 vals.append(pid)
                                 cur.execute(

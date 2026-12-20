@@ -355,13 +355,19 @@ def run(args: argparse.Namespace) -> int:
         if val:
             vis_by_identity[(r["identity_type"], val)].add(r["persons_id"])
 
-    # 2. Seleccionar Top-N personas ocultas con obras (candidatas limpias)
+    # Cargar caché persistente ANTES de seleccionar lotes para saltar misses previos y avanzar en la cola
+    cache = load_cache()
+    retry_misses = bool(getattr(args, "retry_misses", False))
+    skipped_hidden_misses = 0
+    skipped_wpi_misses = 0
+
+    # 2. Seleccionar Top-N personas ocultas con obras (candidatas limpias no agotadas en caché)
     cur.execute(
         "SELECT p.persons_id, p.persons_name, p.persons_birth_year, p.persons_death_year, "
         "p.persons_review_reason, COUNT(DISTINCT r.works_person_roles_work_id) AS works_count "
         "FROM persons p "
         "JOIN works_person_roles r ON r.works_person_roles_person_id = p.persons_id "
-        "WHERE p.persons_visible = 0 "
+        "WHERE p.persons_visible = 0 AND p.persons_status = 'active' "
         "GROUP BY p.persons_id "
         "ORDER BY works_count DESC"
     )
@@ -375,6 +381,9 @@ def run(args: argparse.Namespace) -> int:
             continue
         cleaned = clean_display_name(name)
         if not has_two_tokens(norm_key(cleaned)):
+            continue
+        if not retry_misses and cleaned in cache and cache[cleaned] is None:
+            skipped_hidden_misses += 1
             continue
         hidden_candidates.append({**p, "query": cleaned})
         if len(hidden_candidates) >= args.limit_hidden:
@@ -396,14 +405,20 @@ def run(args: argparse.Namespace) -> int:
         cleaned = clean_display_name(flip_comma(name))
         if not has_two_tokens(norm_key(cleaned)):
             continue
+        if not retry_misses and cleaned in cache and cache[cleaned] is None:
+            skipped_wpi_misses += 1
+            continue
         wpi_candidates.append({"raw_name": name, "rows_count": int(row["rows_count"]), "query": cleaned})
         if len(wpi_candidates) >= args.limit_wpi:
             break
 
-    print(f"Candidatos a consultar en Wikidata: ocultas={len(hidden_candidates)}, WPI={len(wpi_candidates)}")
+    print(
+        f"Candidatos a consultar en Wikidata: ocultas={len(hidden_candidates)} "
+        f"(saltadas caché None={skipped_hidden_misses}), "
+        f"WPI={len(wpi_candidates)} (saltadas caché None={skipped_wpi_misses})"
+    )
 
     # 4. Consultar Wikidata con caché persistente
-    cache = load_cache()
     queries_needed = sorted(
         {c["query"] for c in hidden_candidates} | {c["query"] for c in wpi_candidates}
     )
@@ -767,6 +782,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--allow-prod", action="store_true")
+    ap.add_argument("--retry-misses", action="store_true", help="Reintentar queries ya cacheadas como None")
     args = ap.parse_args()
     return run(args)
 
